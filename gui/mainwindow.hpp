@@ -21,6 +21,7 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
 private slots:
+    void onExportPdf();
     void onSave();
     void onLoad();
     void onAddExtra();
@@ -72,6 +73,7 @@ private:
     QLabel *cgLabel_ = nullptr;
     QLabel *momentLabel_ = nullptr;
     QLabel *statusLabel_ = nullptr;
+    QPushButton *exportButton_ = nullptr;
     QLabel *emptyWeightLabel_ = nullptr;
     QLabel *emptyCgLabel_ = nullptr;
 

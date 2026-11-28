@@ -23,6 +23,8 @@ Aplicación de escritorio para calcular peso y centro de gravedad (CG) de una ae
   - **Selector de unidades** métrico/imperial, con conversión automática de todos los campos.
   - El cálculo se ejecuta solo al presionar **Calcular**; si se modifica un dato, el resultado anterior se borra.
   - El resultado muestra peso y CG vacíos y finales, y el momento, en **ambos sistemas de unidades**.
+  - **Guardado y carga de aeronaves y pesajes en JSON**.
+  - **Informe en PDF**.
 
 ## Estructura del proyecto
 
@@ -61,6 +63,4 @@ Se generan dos ejecutables:
 En Windows, para ejecutar `wb_gui.exe` fuera de Qt Creator hay que copiar las DLL de Qt junto al ejecutable con `windeployqt6 wb_gui.exe`.
 
 ## Hoja de ruta
-- [ ] Guardado y carga de aeronaves y pesajes en JSON.
-- [ ] Informe en PDF.
 - [ ] Más configuraciones de tren de aterrizaje.
