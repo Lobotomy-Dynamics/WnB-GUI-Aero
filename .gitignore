@@ -1,0 +1,19 @@
+# Configuración de Qt Creator
+.qtcreator/
+CMakeLists.txt.user*
+*.user
+
+# Carpetas de compilación
+build/
+build-*/
+Build/
+cmake-build-*/
+
+# Archivos compilados
+*.o
+*.obj
+*.a
+*.exe
+*.dll
+*.so
+*.dylib
