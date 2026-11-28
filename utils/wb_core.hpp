@@ -7,7 +7,7 @@
 namespace wb {
 
 // ---------- Tren de aterrizaje ----------
-enum class GearType { Tricycle /*, Taildragger (futuro) */ };
+enum class GearType { Tricycle, Taildragger };
 
 // Brazos medidos desde el datum (pueden ser negativos).
 struct GearConfig {

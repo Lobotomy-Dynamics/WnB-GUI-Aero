@@ -3,87 +3,325 @@
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFont>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QDate>
+#include <QDateEdit>
+#include <QLineEdit>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTimer>
+
+namespace {
+
+// Para sumar una configuración nueva: agregar el valor al enum GearType
+// en wb_core.hpp, una entrada acá en kGears y otra en defaultsFor().
+struct GearInfo {
+    wb::GearType type;
+    const char *name;
+    const char *description;
+    const char *thirdWheel;   // nombre de la rueda auxiliar
+};
+
+const GearInfo kGears[] = {
+    { wb::GearType::Tricycle,
+     "Triciclo (rueda de nariz)",
+     "Dos ruedas principales detrás del CG y una rueda de nariz adelante.",
+     "Nariz" },
+    { wb::GearType::Taildragger,
+     "Convencional (rueda de cola)",
+     "Dos ruedas principales delante del CG y una rueda de cola atrás.",
+     "Cola" },
+    };
+
+const GearInfo &infoFor(wb::GearType t)
+{
+    for (const GearInfo &gi : kGears)
+        if (gi.type == t)
+            return gi;
+    return kGears[0];
+}
+
+// Valores de ejemplo (ficticios), en kg y mm
+struct Defaults {
+    wb::WeighingData w;
+    wb::GearConfig g;
+};
+
+Defaults defaultsFor(wb::GearType t)
+{
+    Defaults d;
+    d.g.type = t;
+    if (t == wb::GearType::Taildragger) {
+        d.w = { 330, 335, 35 };
+        d.g.mainArm_mm = 850;
+        d.g.nosArm_mm = 5200;
+    } else {
+        d.w = { 300, 305, 150 };
+        d.g.mainArm_mm = 1000;
+        d.g.nosArm_mm = -400;
+    }
+    return d;
+}
+
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle("Peso y Balance");
 
-    auto *central = new QWidget(this);
-    auto *root = new QVBoxLayout(central);
+    stack_ = new QStackedWidget(this);
+    stack_->addWidget(buildSelectionPage());   // índice 0
+    stack_->addWidget(buildDataPage());        // índice 1
+    setCentralWidget(stack_);
+}
 
-    // --- Selector de unidades ---
-    auto *unitsRow = new QHBoxLayout;
-    unitsRow->addWidget(new QLabel("Unidades:"));
+// ======================= Página 1: selección =======================
+
+QWidget *MainWindow::buildSelectionPage()
+{
+    auto *page = new QWidget;
+    auto *root = new QVBoxLayout(page);
+
+    auto *title = new QLabel("Seleccione la configuración del tren de aterrizaje");
+    QFont f = title->font();
+    f.setBold(true);
+    f.setPointSize(f.pointSize() + 2);
+    title->setFont(f);
+    root->addWidget(title);
+
+    gearList_ = new QListWidget;
+    for (const GearInfo &gi : kGears) {
+        auto *item = new QListWidgetItem(QString::fromUtf8(gi.name), gearList_);
+        item->setData(Qt::UserRole, static_cast<int>(gi.type));
+    }
+    root->addWidget(gearList_);
+
+    gearDescLabel_ = new QLabel;
+    gearDescLabel_->setWordWrap(true);
+    root->addWidget(gearDescLabel_);
+
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    nextButton_ = new QPushButton("Siguiente");
+    nextButton_->setDefault(true);
+    buttons->addWidget(nextButton_);
+    root->addLayout(buttons);
+
+    connect(gearList_, &QListWidget::currentRowChanged,
+            this, &MainWindow::onGearSelectionChanged);
+    connect(gearList_, &QListWidget::itemDoubleClicked,
+            this, [this](QListWidgetItem *) { onNext(); });
+    connect(nextButton_, &QPushButton::clicked, this, &MainWindow::onNext);
+
+    gearList_->setCurrentRow(0);
+    return page;
+}
+
+wb::GearType MainWindow::selectedType() const
+{
+    const QListWidgetItem *item = gearList_->currentItem();
+    if (!item)
+        return wb::GearType::Tricycle;
+    return static_cast<wb::GearType>(item->data(Qt::UserRole).toInt());
+}
+
+void MainWindow::onGearSelectionChanged()
+{
+    const bool hasSelection = gearList_->currentRow() >= 0;
+    nextButton_->setEnabled(hasSelection);
+    if (hasSelection)
+        gearDescLabel_->setText(QString::fromUtf8(infoFor(selectedType()).description));
+    else
+        gearDescLabel_->clear();
+}
+
+void MainWindow::onNext()
+{
+    if (gearList_->currentRow() < 0)
+        return;
+
+    currentType_ = selectedType();
+    const GearInfo &info = infoFor(currentType_);
+
+    gearTitleLabel_->setText("Configuración: " + QString::fromUtf8(info.name));
+    thirdWheelLabel_->setText(QString::fromUtf8(info.thirdWheel));
+
+    loadDefaults(currentType_);
+    clearResults();
+    stack_->setCurrentIndex(1);
+}
+
+void MainWindow::onBack()
+{
+    stack_->setCurrentIndex(0);
+}
+
+// ======================= Página 2: datos y cálculo =======================
+
+QWidget *MainWindow::buildDataPage()
+{
+    auto *page = new QWidget;
+    auto *root = new QVBoxLayout(page);
+
+    // --- Encabezado: configuración elegida + unidades ---
+    auto *top = new QHBoxLayout;
+    gearTitleLabel_ = new QLabel;
+    QFont f = gearTitleLabel_->font();
+    f.setBold(true);
+    gearTitleLabel_->setFont(f);
+    top->addWidget(gearTitleLabel_);
+    top->addStretch();
+    top->addWidget(new QLabel("Unidades:"));
     unitsCombo_ = new QComboBox;
     unitsCombo_->addItem("Métrico (kg / mm)");
     unitsCombo_->addItem("Imperial (lb / in)");
-    unitsRow->addWidget(unitsCombo_);
-    unitsRow->addStretch();
-    root->addLayout(unitsRow);
+    top->addWidget(unitsCombo_);
+    root->addLayout(top);
 
-    // --- Pesaje del tren triciclo ---
-    auto *gearBox = new QGroupBox("Pesaje - tren triciclo");
+    // --- Información general del pesado ---
+    auto *infoBox = new QGroupBox("Información general del pesado");
+    auto *infoForm = new QFormLayout(infoBox);
+
+    scaleModelEdit_ = new QLineEdit;
+    scaleModelEdit_->setPlaceholderText("Marca y modelo de la balanza");
+
+    dateEdit_ = new QDateEdit(QDate::currentDate());
+    dateEdit_->setCalendarPopup(true);
+    dateEdit_->setDisplayFormat("dd/MM/yyyy");
+
+    aircraftModelEdit_ = new QLineEdit;
+    aircraftModelEdit_->setPlaceholderText("Ej.: modelo y versión");
+
+    registrationEdit_ = new QLineEdit;
+    registrationEdit_->setMaxLength(10);
+
+    operatorEdit_ = new QLineEdit;
+    operatorEdit_->setPlaceholderText("Nombre y apellido");
+
+    infoForm->addRow("Modelo de balanza:", scaleModelEdit_);
+    infoForm->addRow("Fecha de pesado:", dateEdit_);
+    infoForm->addRow("Modelo de aeronave:", aircraftModelEdit_);
+    infoForm->addRow("Matrícula:", registrationEdit_);
+    infoForm->addRow("Persona a cargo del pesado:", operatorEdit_);
+    root->addWidget(infoBox);
+
+    // La matrícula siempre en mayúsculas
+    connect(registrationEdit_, &QLineEdit::textEdited, this,
+            [this](const QString &t) {
+                const int pos = registrationEdit_->cursorPosition();
+                registrationEdit_->setText(t.toUpper());
+                registrationEdit_->setCursorPosition(pos);
+            });
+
+    // --- Pesaje ---
+    auto *gearBox = new QGroupBox("Pesaje");
     auto *grid = new QGridLayout(gearBox);
     grid->addWidget(new QLabel("Rueda"), 0, 0);
     grid->addWidget(new QLabel("Peso"), 0, 1);
     grid->addWidget(new QLabel("Brazo"), 0, 2);
 
-    const char *names[3] = {"Principal izquierda", "Principal derecha", "Nariz"};
+    thirdWheelLabel_ = new QLabel;
+    QWidget *rowLabels[3] = {
+        new QLabel("Principal izquierda"),
+        new QLabel("Principal derecha"),
+        thirdWheelLabel_
+    };
     for (int i = 0; i < 3; ++i) {
         weights_[i] = makeSpin(0, 100000, 1);
         arms_[i] = makeSpin(-100000, 100000, 1);
-        grid->addWidget(new QLabel(names[i]), i + 1, 0);
+        grid->addWidget(rowLabels[i], i + 1, 0);
         grid->addWidget(weights_[i], i + 1, 1);
         grid->addWidget(arms_[i], i + 1, 2);
     }
     root->addWidget(gearBox);
 
-    // --- Resultado ---
-    auto *resBox = new QGroupBox("Resultado (peso vacío)");
-    auto *form = new QFormLayout(resBox);
-    totalWeightLabel_ = new QLabel;
-    cgLabel_ = new QLabel;
-    momentLabel_ = new QLabel;
-    form->addRow("Peso total:", totalWeightLabel_);
-    form->addRow("CG (brazo):", cgLabel_);
-    form->addRow("Momento:", momentLabel_);
-    root->addWidget(resBox);
+    // --- Elementos adicionales ---
+    auto *extrasBox = new QGroupBox("Elementos adicionales");
+    auto *extrasBoxLayout = new QVBoxLayout(extrasBox);
 
-    setCentralWidget(central);
+    extrasScroll_ = new QScrollArea;
+    extrasScroll_->setWidgetResizable(true);
+    extrasScroll_->setFixedHeight(150);   // alto fijo: la ventana no crece
 
-    // --- Valores iniciales (los mismos del test, en kg y mm) ---
-    wb::WeighingData w{300, 305, 150};
-    wb::GearConfig g;
-    g.mainArm_mm = 1000;
-    g.nosArm_mm = -400;
-    updating_ = true;
-    updateSuffixes();
-    writeValues(w, g);
-    updating_ = false;
+    auto *extrasContent = new QWidget;
+    extrasLayout_ = new QVBoxLayout(extrasContent);
+    extrasLayout_->setContentsMargins(4, 4, 4, 4);
+    extrasLayout_->addStretch();          // mantiene las filas arriba
+    extrasScroll_->setWidget(extrasContent);
+    extrasBoxLayout->addWidget(extrasScroll_);
+
+    auto *addExtraButton = new QPushButton("Agregar elemento");
+    auto *extrasButtons = new QHBoxLayout;
+    extrasButtons->addWidget(addExtraButton);
+    extrasButtons->addStretch();
+    extrasBoxLayout->addLayout(extrasButtons);
+    root->addWidget(extrasBox);
+
+    connect(addExtraButton, &QPushButton::clicked, this, &MainWindow::onAddExtra);
 
     // El brazo de la principal derecha copia al de la izquierda
     arms_[1]->setEnabled(false);
 
+    // --- Resultado ---
+    auto *resBox = new QGroupBox("Resultado");
+    auto *form = new QFormLayout(resBox);
+    emptyWeightLabel_ = new QLabel;
+    emptyCgLabel_ = new QLabel;
+    totalWeightLabel_ = new QLabel;
+    cgLabel_ = new QLabel;
+    momentLabel_ = new QLabel;
+    statusLabel_ = new QLabel;
+    statusLabel_->setWordWrap(true);
+    form->addRow("Peso vacío:", emptyWeightLabel_);
+    form->addRow("CG vacío:", emptyCgLabel_);
+    form->addRow("Peso final:", totalWeightLabel_);
+    form->addRow("CG final:", cgLabel_);
+    form->addRow("Momento final:", momentLabel_);
+    form->addRow(statusLabel_);
+    root->addWidget(resBox);
+
+    // --- Botones ---
+    auto *buttons = new QHBoxLayout;
+    auto *backButton = new QPushButton("Volver");
+    auto *calcButton = new QPushButton("Calcular");
+    calcButton->setDefault(true);
+    buttons->addWidget(backButton);
+    buttons->addStretch();
+    buttons->addWidget(calcButton);
+    root->addLayout(buttons);
+
     // --- Conexiones ---
+    connect(backButton, &QPushButton::clicked, this, &MainWindow::onBack);
+    connect(calcButton, &QPushButton::clicked, this, &MainWindow::onCalculate);
     connect(unitsCombo_, &QComboBox::currentIndexChanged,
             this, &MainWindow::onUnitsChanged);
+
+    // Si el usuario cambia un dato, el resultado anterior queda obsoleto
     for (int i = 0; i < 3; ++i)
         connect(weights_[i], &QDoubleSpinBox::valueChanged,
-                this, [this](double) { recalculate(); });
+                this, [this](double) { if (!updating_) clearResults(); });
     connect(arms_[0], &QDoubleSpinBox::valueChanged,
-            this, [this](double v) { arms_[1]->setValue(v); recalculate(); });
+            this, [this](double v) {
+                arms_[1]->setValue(v);
+                if (!updating_) clearResults();
+            });
     connect(arms_[2], &QDoubleSpinBox::valueChanged,
-            this, [this](double) { recalculate(); });
+            this, [this](double) { if (!updating_) clearResults(); });
 
-    recalculate();
+    updateSuffixes();
+    clearResults();
+    return page;
 }
 
 QDoubleSpinBox *MainWindow::makeSpin(double min, double max, int decimals)
@@ -100,10 +338,16 @@ void MainWindow::updateSuffixes()
 {
     const QString ws = imperial_ ? " lb" : " kg";
     const QString as = imperial_ ? " in" : " mm";
+    const int armDecimals = imperial_ ? 2 : 1;
     for (int i = 0; i < 3; ++i) {
         weights_[i]->setSuffix(ws);
         arms_[i]->setSuffix(as);
-        arms_[i]->setDecimals(imperial_ ? 2 : 1);
+        arms_[i]->setDecimals(armDecimals);
+    }
+    for (const ExtraRow &er : extraRows_) {
+        er.weight->setSuffix(ws);
+        er.arm->setSuffix(as);
+        er.arm->setDecimals(armDecimals);
     }
 }
 
@@ -121,6 +365,7 @@ wb::GearConfig MainWindow::readGear() const
 {
     auto toMm = [this](double v) { return imperial_ ? wb::inToMm(v) : v; };
     wb::GearConfig g;
+    g.type = currentType_;
     g.mainArm_mm = toMm(arms_[0]->value());
     g.nosArm_mm  = toMm(arms_[2]->value());
     return g;
@@ -138,35 +383,150 @@ void MainWindow::writeValues(const wb::WeighingData &w, const wb::GearConfig &g)
     arms_[2]->setValue(fromMm(g.nosArm_mm));
 }
 
+void MainWindow::loadDefaults(wb::GearType type)
+{
+    const Defaults d = defaultsFor(type);
+    updating_ = true;
+    writeValues(d.w, d.g);
+    updating_ = false;
+}
+
+void MainWindow::clearResults()
+{
+    const QString dash = QString::fromUtf8("—");
+    emptyWeightLabel_->setText(dash);
+    emptyCgLabel_->setText(dash);
+    totalWeightLabel_->setText(dash);
+    cgLabel_->setText(dash);
+    momentLabel_->setText(dash);
+    statusLabel_->clear();
+}
+
 void MainWindow::onUnitsChanged(int index)
 {
-    // Leer con las unidades anteriores, cambiar, y volver a escribir
+    // Leer con las unidades anteriores, cambiar, y volver a escribir.
+    // El resultado ya muestra ambos sistemas, así que no se borra.
     const wb::WeighingData w = readWeighing();
     const wb::GearConfig g = readGear();
+    const std::vector<wb::Station> extras = readExtras();
 
     updating_ = true;
     imperial_ = (index == 1);
     updateSuffixes();
     writeValues(w, g);
+    for (size_t i = 0; i < extraRows_.size(); ++i) {
+        const double kg = extras[i].weight_kg;
+        const double mm = extras[i].arm_mm;
+        extraRows_[i].weight->setValue(imperial_ ? wb::kgToLb(kg) : kg);
+        extraRows_[i].arm->setValue(imperial_ ? wb::mmToIn(mm) : mm);
+    }
     updating_ = false;
-
-    recalculate();
 }
 
-void MainWindow::recalculate()
+void MainWindow::onCalculate()
 {
-    if (updating_)
+    const wb::Result empty = wb::emptyFromWeighing(readGear(), readWeighing());
+
+    if (empty.weight_kg <= 0) {
+        clearResults();
+        statusLabel_->setText("Ingrese al menos un peso mayor que cero.");
         return;
+    }
 
-    const wb::Result r = wb::emptyFromWeighing(readGear(), readWeighing());
-    const wb::Dual wt = wb::weightDual(r.weight_kg);
-    const wb::Dual cg = wb::armDual(r.cg_mm);
+    const std::vector<wb::Station> extras = readExtras();
+    const wb::Result total = wb::compute(empty, extras);
 
-    totalWeightLabel_->setText(QString("%1 kg  |  %2 lb")
-                                   .arg(wt.metric, 0, 'f', 1).arg(wt.imperial, 0, 'f', 1));
-    cgLabel_->setText(QString("%1 mm  |  %2 in")
-                          .arg(cg.metric, 0, 'f', 1).arg(cg.imperial, 0, 'f', 2));
+    if (total.weight_kg <= 0) {
+        clearResults();
+        statusLabel_->setText("El peso final es cero o negativo: revise los elementos adicionales.");
+        return;
+    }
+
+    auto fmtWeight = [](double kg) {
+        return QString("%1 kg  |  %2 lb")
+        .arg(kg, 0, 'f', 1).arg(wb::kgToLb(kg), 0, 'f', 1);
+    };
+    auto fmtArm = [](double mm) {
+        return QString("%1 mm  |  %2 in")
+        .arg(mm, 0, 'f', 1).arg(wb::mmToIn(mm), 0, 'f', 2);
+    };
+
+    emptyWeightLabel_->setText(fmtWeight(empty.weight_kg));
+    emptyCgLabel_->setText(fmtArm(empty.cg_mm));
+    totalWeightLabel_->setText(fmtWeight(total.weight_kg));
+    cgLabel_->setText(fmtArm(total.cg_mm));
     momentLabel_->setText(QString("%1 kg.mm  |  %2 lb.in")
-                              .arg(r.moment_kgmm, 0, 'f', 0)
-                              .arg(wb::momentToLbIn(r.moment_kgmm), 0, 'f', 0));
+                              .arg(total.moment_kgmm, 0, 'f', 0)
+                              .arg(wb::momentToLbIn(total.moment_kgmm), 0, 'f', 0));
+
+    statusLabel_->setText(QString("Incluye %1 elemento(s) adicional(es).")
+                              .arg(extras.size()));
+}
+
+void MainWindow::onAddExtra()
+{
+    auto *row = new QWidget;
+    auto *lay = new QHBoxLayout(row);
+    lay->setContentsMargins(0, 0, 0, 0);
+
+    ExtraRow er;
+    er.widget = row;
+    er.name = new QLineEdit;
+    er.name->setPlaceholderText("Descripción (ej.: equipaje, radio)");
+    er.weight = makeSpin(-100000, 100000, 1);
+    er.arm = makeSpin(-100000, 100000, 1);
+    er.weight->setToolTip("Peso (puede ser negativo si se retira un elemento)");
+    er.arm->setToolTip("Brazo respecto al datum");
+    er.weight->setSuffix(imperial_ ? " lb" : " kg");
+    er.arm->setSuffix(imperial_ ? " in" : " mm");
+    er.arm->setDecimals(imperial_ ? 2 : 1);
+    auto *removeButton = new QPushButton("Quitar");
+
+    lay->addWidget(er.name, 1);
+    lay->addWidget(er.weight);
+    lay->addWidget(er.arm);
+    lay->addWidget(removeButton);
+
+    // Se inserta antes del stretch final
+    extrasLayout_->insertWidget(extrasLayout_->count() - 1, row);
+    extraRows_.push_back(er);
+
+    // Si el usuario cambia un dato, el resultado anterior queda obsoleto
+    connect(er.weight, &QDoubleSpinBox::valueChanged,
+            this, [this](double) { if (!updating_) clearResults(); });
+    connect(er.arm, &QDoubleSpinBox::valueChanged,
+            this, [this](double) { if (!updating_) clearResults(); });
+    connect(removeButton, &QPushButton::clicked,
+            this, [this, row]() { removeExtraRow(row); });
+
+    // Mostrar la fila nueva: scroll hasta el final y foco en la descripción
+    QScrollBar *bar = extrasScroll_->verticalScrollBar();
+    QTimer::singleShot(0, bar, [bar]() { bar->setValue(bar->maximum()); });
+    er.name->setFocus();
+}
+
+void MainWindow::removeExtraRow(QWidget *row)
+{
+    for (auto it = extraRows_.begin(); it != extraRows_.end(); ++it) {
+        if (it->widget == row) {
+            extraRows_.erase(it);
+            break;
+        }
+    }
+    row->hide();
+    row->deleteLater();
+    clearResults();
+}
+
+std::vector<wb::Station> MainWindow::readExtras() const
+{
+    std::vector<wb::Station> out;
+    for (const ExtraRow &er : extraRows_) {
+        wb::Station s;
+        s.name = er.name->text().trimmed().toStdString();
+        s.weight_kg = imperial_ ? wb::lbToKg(er.weight->value()) : er.weight->value();
+        s.arm_mm    = imperial_ ? wb::inToMm(er.arm->value())    : er.arm->value();
+        out.push_back(s);
+    }
+    return out;
 }

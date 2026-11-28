@@ -1,10 +1,18 @@
 #pragma once
 #include <QMainWindow>
+#include <vector>
 #include "wb_core.hpp"
 
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QListWidget;
+class QPushButton;
+class QStackedWidget;
+class QDateEdit;
+class QLineEdit;
+class QScrollArea;
+class QVBoxLayout;
 
 class MainWindow : public QMainWindow
 {
@@ -13,23 +21,65 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
 private slots:
+     void onAddExtra();
+    void onGearSelectionChanged();
+    void onNext();
+    void onBack();
+    void onCalculate();
     void onUnitsChanged(int index);
-    void recalculate();
 
 private:
+    void removeExtraRow(QWidget *row);
+    std::vector<wb::Station> readExtras() const;   // devuelve kg y mm
+    QWidget *buildSelectionPage();
+    QWidget *buildDataPage();
+
+    wb::GearType selectedType() const;
     QDoubleSpinBox *makeSpin(double min, double max, int decimals);
     wb::WeighingData readWeighing() const;   // devuelve kg
     wb::GearConfig   readGear() const;       // devuelve mm
     void writeValues(const wb::WeighingData &w, const wb::GearConfig &g);
+    void loadDefaults(wb::GearType type);
     void updateSuffixes();
+    void clearResults();
 
+    wb::GearType currentType_ = wb::GearType::Tricycle;
     bool imperial_ = false;
     bool updating_ = false;
 
+    QStackedWidget *stack_ = nullptr;
+
+    // Página 1: selección
+    QListWidget *gearList_ = nullptr;
+    QLabel *gearDescLabel_ = nullptr;
+    QPushButton *nextButton_ = nullptr;
+
+    // Página 2: datos y cálculo
+    QLineEdit *scaleModelEdit_ = nullptr;
+    QDateEdit *dateEdit_ = nullptr;
+    QLineEdit *aircraftModelEdit_ = nullptr;
+    QLineEdit *registrationEdit_ = nullptr;
+    QLineEdit *operatorEdit_ = nullptr;
+    QLabel *gearTitleLabel_ = nullptr;
+    QLabel *thirdWheelLabel_ = nullptr;
     QComboBox *unitsCombo_ = nullptr;
-    QDoubleSpinBox *weights_[3] = {};   // 0 = izq, 1 = der, 2 = nariz
+    QDoubleSpinBox *weights_[3] = {};   // 0 = izq, 1 = der, 2 = nariz/cola
     QDoubleSpinBox *arms_[3] = {};
     QLabel *totalWeightLabel_ = nullptr;
     QLabel *cgLabel_ = nullptr;
     QLabel *momentLabel_ = nullptr;
+    QLabel *statusLabel_ = nullptr;
+    QLabel *emptyWeightLabel_ = nullptr;
+    QLabel *emptyCgLabel_ = nullptr;
+
+    // Elementos adicionales
+    struct ExtraRow {
+        QWidget *widget = nullptr;
+        QLineEdit *name = nullptr;
+        QDoubleSpinBox *weight = nullptr;
+        QDoubleSpinBox *arm = nullptr;
+    };
+    std::vector<ExtraRow> extraRows_;
+    QScrollArea *extrasScroll_ = nullptr;
+    QVBoxLayout *extrasLayout_ = nullptr;
 };
