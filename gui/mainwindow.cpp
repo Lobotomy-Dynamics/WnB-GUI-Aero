@@ -123,7 +123,7 @@ QString fmtField(double v, int decimals)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
-    setWindowTitle("Peso y Balance");
+    setWindowTitle(QString("Peso y Balance v%1").arg(QString::fromLatin1(APP_VERSION)));
 
     stack_ = new QStackedWidget(this);
     stack_->addWidget(buildSelectionPage());   // índice 0
