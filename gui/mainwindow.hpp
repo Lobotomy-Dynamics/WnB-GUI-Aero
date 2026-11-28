@@ -21,7 +21,9 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
 private slots:
-     void onAddExtra();
+    void onSave();
+    void onLoad();
+    void onAddExtra();
     void onGearSelectionChanged();
     void onNext();
     void onBack();
@@ -46,6 +48,7 @@ private:
     wb::GearType currentType_ = wb::GearType::Tricycle;
     bool imperial_ = false;
     bool updating_ = false;
+    QString lastDir_;   // última carpeta usada en los diálogos de archivos
 
     QStackedWidget *stack_ = nullptr;
 

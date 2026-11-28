@@ -20,6 +20,19 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSignalBlocker>
+#include <QStatusBar>
+#include <cmath>
 
 namespace {
 
@@ -294,12 +307,19 @@ QWidget *MainWindow::buildDataPage()
     // --- Botones ---
     auto *buttons = new QHBoxLayout;
     auto *backButton = new QPushButton("Volver");
+    auto *saveButton = new QPushButton("Guardar");
+    auto *loadButton = new QPushButton("Cargar");
     auto *calcButton = new QPushButton("Calcular");
     calcButton->setDefault(true);
     buttons->addWidget(backButton);
+    buttons->addWidget(saveButton);
+    buttons->addWidget(loadButton);
     buttons->addStretch();
     buttons->addWidget(calcButton);
     root->addLayout(buttons);
+
+    connect(saveButton, &QPushButton::clicked, this, &MainWindow::onSave);
+    connect(loadButton, &QPushButton::clicked, this, &MainWindow::onLoad);
 
     // --- Conexiones ---
     connect(backButton, &QPushButton::clicked, this, &MainWindow::onBack);
@@ -529,4 +549,256 @@ std::vector<wb::Station> MainWindow::readExtras() const
         out.push_back(s);
     }
     return out;
+}
+
+// ======================= Guardado y carga (JSON) =======================
+
+namespace {
+
+const int kFileVersion = 1;
+
+// Límites de validación al cargar (en kg y mm). 45000 kg equivale a unas
+// 99200 lb, así que entra en los campos tanto en métrico como en imperial.
+const double kMaxWeight_kg = 45000.0;
+const double kMaxArm_mm = 100000.0;
+
+const char *gearTypeToString(wb::GearType t)
+{
+    return t == wb::GearType::Taildragger ? "taildragger" : "tricycle";
+}
+
+bool gearTypeFromString(const QString &s, wb::GearType &out)
+{
+    if (s == "tricycle")    { out = wb::GearType::Tricycle;    return true; }
+    if (s == "taildragger") { out = wb::GearType::Taildragger; return true; }
+    return false;
+}
+
+bool readNum(const QJsonObject &o, const char *key,
+             double min, double max, double &out)
+{
+    const QJsonValue v = o.value(key);
+    if (!v.isDouble())
+        return false;
+    const double d = v.toDouble();
+    if (!std::isfinite(d) || d < min || d > max)
+        return false;
+    out = d;
+    return true;
+}
+
+// Todo lo que se lee de un archivo, ya validado
+struct LoadedData {
+    wb::GearType type = wb::GearType::Tricycle;
+    bool imperial = false;
+    QString scaleModel, aircraftModel, registration, operatorName;
+    QDate date;
+    wb::WeighingData w;
+    wb::GearConfig g;
+    std::vector<wb::Station> extras;
+};
+
+// Devuelve una cadena vacía si todo está bien; si no, el motivo del error.
+QString parseFile(const QByteArray &bytes, LoadedData &d)
+{
+    QJsonParseError perr;
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes, &perr);
+    if (perr.error != QJsonParseError::NoError)
+        return "El archivo no es un JSON válido: " + perr.errorString();
+    if (!doc.isObject())
+        return "El archivo no tiene el formato esperado.";
+
+    const QJsonObject root = doc.object();
+
+    const int version = root.value("version").toInt(0);
+    if (version < 1)
+        return "El archivo no es un pesaje de esta aplicación (falta la versión).";
+    if (version > kFileVersion)
+        return "El archivo fue creado con una versión más nueva de la aplicación.";
+
+    if (!gearTypeFromString(root.value("gear_type").toString(), d.type))
+        return "Tipo de tren de aterrizaje desconocido.";
+    d.imperial = (root.value("units").toString() == "imperial");
+
+    const QJsonObject info = root.value("info").toObject();
+    d.scaleModel    = info.value("scale_model").toString();
+    d.aircraftModel = info.value("aircraft_model").toString();
+    d.registration  = info.value("registration").toString().toUpper();
+    d.operatorName  = info.value("operator").toString();
+    d.date = QDate::fromString(info.value("date").toString(), Qt::ISODate);
+
+    const QJsonObject wt = root.value("weighing").toObject();
+    if (!readNum(wt, "left_main_kg",  0, kMaxWeight_kg, d.w.leftMain_kg) ||
+        !readNum(wt, "right_main_kg", 0, kMaxWeight_kg, d.w.rightMain_kg) ||
+        !readNum(wt, "third_wheel_kg", 0, kMaxWeight_kg, d.w.nose_kg) ||
+        !readNum(wt, "main_arm_mm", -kMaxArm_mm, kMaxArm_mm, d.g.mainArm_mm) ||
+        !readNum(wt, "third_wheel_arm_mm", -kMaxArm_mm, kMaxArm_mm, d.g.nosArm_mm))
+        return "Faltan datos del pesaje o tienen valores fuera de rango.";
+    d.g.type = d.type;
+
+    const QJsonArray extras = root.value("extras").toArray();
+    for (const QJsonValue &v : extras) {
+        const QJsonObject o = v.toObject();
+        wb::Station s;
+        s.name = o.value("name").toString().toStdString();
+        if (!readNum(o, "weight_kg", -kMaxWeight_kg, kMaxWeight_kg, s.weight_kg) ||
+            !readNum(o, "arm_mm", -kMaxArm_mm, kMaxArm_mm, s.arm_mm))
+            return "Un elemento adicional tiene datos faltantes o fuera de rango.";
+        d.extras.push_back(s);
+    }
+    return QString();
+}
+
+} // namespace
+
+void MainWindow::onSave()
+{
+    const wb::WeighingData w = readWeighing();
+    const wb::GearConfig g = readGear();
+
+    QJsonObject info;
+    info["scale_model"]    = scaleModelEdit_->text().trimmed();
+    info["date"]           = dateEdit_->date().toString(Qt::ISODate);
+    info["aircraft_model"] = aircraftModelEdit_->text().trimmed();
+    info["registration"]   = registrationEdit_->text().trimmed();
+    info["operator"]       = operatorEdit_->text().trimmed();
+
+    QJsonObject weighing;
+    weighing["left_main_kg"]       = w.leftMain_kg;
+    weighing["right_main_kg"]      = w.rightMain_kg;
+    weighing["third_wheel_kg"]     = w.nose_kg;
+    weighing["main_arm_mm"]        = g.mainArm_mm;
+    weighing["third_wheel_arm_mm"] = g.nosArm_mm;
+
+    QJsonArray extras;
+    for (const wb::Station &s : readExtras()) {
+        QJsonObject o;
+        o["name"]      = QString::fromStdString(s.name);
+        o["weight_kg"] = s.weight_kg;
+        o["arm_mm"]    = s.arm_mm;
+        extras.append(o);
+    }
+
+    QJsonObject root;
+    root["version"]   = kFileVersion;
+    root["gear_type"] = gearTypeToString(currentType_);
+    root["units"]     = imperial_ ? "imperial" : "metric";
+    root["info"]      = info;
+    root["weighing"]  = weighing;
+    root["extras"]    = extras;
+
+    // Nombre sugerido: matrícula + fecha
+    QString base = registrationEdit_->text().trimmed();
+    base.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_");
+    if (base.isEmpty())
+        base = "pesaje";
+    const QString dir = lastDir_.isEmpty() ? QDir::homePath() : lastDir_;
+    const QString suggested = QDir(dir).filePath(
+        base + "_" + dateEdit_->date().toString("yyyy-MM-dd") + ".json");
+
+    QString path = QFileDialog::getSaveFileName(
+        this, "Guardar pesaje", suggested, "Archivos JSON (*.json)");
+    if (path.isEmpty())
+        return;   // el usuario canceló
+    if (!path.endsWith(".json", Qt::CaseInsensitive))
+        path += ".json";
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, "Guardar",
+                             "No se pudo abrir el archivo para escribir:\n" + file.errorString());
+        return;
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        QMessageBox::warning(this, "Guardar",
+                             "No se pudo guardar el archivo:\n" + file.errorString());
+        return;
+    }
+
+    lastDir_ = QFileInfo(path).absolutePath();
+    statusBar()->showMessage("Guardado: " + QDir::toNativeSeparators(path), 5000);
+}
+
+void MainWindow::onLoad()
+{
+    const QString dir = lastDir_.isEmpty() ? QDir::homePath() : lastDir_;
+    const QString path = QFileDialog::getOpenFileName(
+        this, "Cargar pesaje", dir, "Archivos JSON (*.json);;Todos los archivos (*)");
+    if (path.isEmpty())
+        return;   // el usuario canceló
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, "Cargar",
+                             "No se pudo abrir el archivo:\n" + file.errorString());
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    file.close();
+
+    // Se valida todo antes de tocar la pantalla: si hay un error, no cambia nada
+    LoadedData d;
+    const QString error = parseFile(bytes, d);
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, "Cargar", error);
+        return;
+    }
+
+    lastDir_ = QFileInfo(path).absolutePath();
+
+    // --- Configuración de tren ---
+    currentType_ = d.type;
+    const GearInfo &gi = infoFor(currentType_);
+    gearTitleLabel_->setText("Configuración: " + QString::fromUtf8(gi.name));
+    thirdWheelLabel_->setText(QString::fromUtf8(gi.thirdWheel));
+    for (int i = 0; i < gearList_->count(); ++i) {
+        if (gearList_->item(i)->data(Qt::UserRole).toInt() == static_cast<int>(d.type)) {
+            gearList_->setCurrentRow(i);
+            break;
+        }
+    }
+
+    // --- Información general ---
+    scaleModelEdit_->setText(d.scaleModel);
+    aircraftModelEdit_->setText(d.aircraftModel);
+    registrationEdit_->setText(d.registration);
+    operatorEdit_->setText(d.operatorName);
+    if (d.date.isValid())
+        dateEdit_->setDate(d.date);
+
+    // --- Unidades, elementos adicionales y pesaje ---
+    updating_ = true;
+
+    const std::vector<QWidget *> oldRows = [this] {
+        std::vector<QWidget *> v;
+        for (const ExtraRow &er : extraRows_)
+            v.push_back(er.widget);
+        return v;
+    }();
+    for (QWidget *row : oldRows)
+        removeExtraRow(row);
+
+    imperial_ = d.imperial;
+    {
+        const QSignalBlocker blocker(unitsCombo_);
+        unitsCombo_->setCurrentIndex(imperial_ ? 1 : 0);
+    }
+
+    for (size_t i = 0; i < d.extras.size(); ++i) {
+        onAddExtra();
+        const ExtraRow &er = extraRows_.back();
+        er.name->setText(QString::fromStdString(d.extras[i].name));
+        er.weight->setValue(imperial_ ? wb::kgToLb(d.extras[i].weight_kg)
+                                      : d.extras[i].weight_kg);
+        er.arm->setValue(imperial_ ? wb::mmToIn(d.extras[i].arm_mm)
+                                   : d.extras[i].arm_mm);
+    }
+
+    updateSuffixes();
+    writeValues(d.w, d.g);
+    updating_ = false;
+
+    clearResults();
+    statusBar()->showMessage("Cargado: " + QDir::toNativeSeparators(path), 5000);
 }

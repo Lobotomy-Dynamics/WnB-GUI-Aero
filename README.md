@@ -12,9 +12,6 @@ Aplicación de escritorio para calcular peso y centro de gravedad (CG) de una ae
 - Cálculo de **peso vacío y CG** a partir de las lecturas de las tres ruedas (principal izquierda, principal derecha y auxiliar).
 - Soporte para dos configuraciones de tren de aterrizaje: **triciclo** y **convencional (rueda de cola)**.
 - Cálculo de peso y CG finales sumando **estaciones de carga** (peso × brazo).
-- Verificación de límites de peso por estación.
-- Estructura de **envelope** (polígono peso/CG) con comprobación de punto dentro del polígono (ray casting, borde incluido).
-- Conversión de combustible de litros a kg según la densidad.
 - Conversión de unidades métricas e imperiales (kg/lb, mm/in, momentos). Internamente todo se guarda en **kg y mm**.
 
 ### Interfaz gráfica (`gui/`)
@@ -64,10 +61,6 @@ Se generan dos ejecutables:
 En Windows, para ejecutar `wb_gui.exe` fuera de Qt Creator hay que copiar las DLL de Qt junto al ejecutable con `windeployqt6 wb_gui.exe`.
 
 ## Hoja de ruta
-
-- [ ] Carga del envelope de cada aeronave y comparación del resultado con sus límites.
-- [ ] Gráfico del envelope con el punto de CG.
-- [ ] Tabla de estaciones de carga (pilotos, combustible, equipaje) con brazos propios.
 - [ ] Guardado y carga de aeronaves y pesajes en JSON.
 - [ ] Informe en PDF.
 - [ ] Más configuraciones de tren de aterrizaje.
