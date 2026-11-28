@@ -4,14 +4,31 @@ project(WeightBalance LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Librería del núcleo de cálculo (carpeta utils)
-add_library(wbcore utils/wb_core.cpp utils/wb_core.hpp utils/wb_units.hpp)
+# ---------- Núcleo de cálculo (sin Qt) ----------
+add_library(wbcore
+    utils/wb_core.cpp
+    utils/wb_core.hpp
+    utils/wb_units.hpp
+)
 target_include_directories(wbcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/utils)
 
-# Ejecutable de prueba (carpeta src)
+# ---------- Test de consola ----------
 add_executable(test_core src/test_core.cpp)
 target_link_libraries(test_core PRIVATE wbcore)
-
 if(MINGW)
     target_link_options(test_core PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
+
+# ---------- Interfaz gráfica (Qt 6 Widgets) ----------
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+
+add_executable(wb_gui
+    gui/main.cpp
+    gui/mainwindow.hpp
+    gui/mainwindow.cpp
+)
+target_link_libraries(wb_gui PRIVATE wbcore Qt6::Widgets)
+set_target_properties(wb_gui PROPERTIES
+    AUTOMOC ON
+    WIN32_EXECUTABLE ON
+)
