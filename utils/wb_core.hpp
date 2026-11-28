@@ -16,6 +16,12 @@ struct GearConfig {
     double nosArm_mm  = 0;   // distancia datum -> rueda de nariz
 };
 
+// %MAC: posición del CG como porcentaje de la cuerda media aerodinámica.
+inline double percentMac(double cg_mm, double lemac_mm, double mac_mm)
+{
+    return (cg_mm - lemac_mm) / mac_mm * 100.0;
+}
+
 // Lecturas de las balanzas durante el pesaje (ya descontada la tara).
 struct WeighingData {
     double leftMain_kg = 0;

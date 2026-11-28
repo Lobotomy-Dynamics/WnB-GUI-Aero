@@ -42,6 +42,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QColor>
 #include <QPainter>
+#include <QRegularExpressionValidator>
 
 namespace {
 
@@ -93,6 +94,28 @@ Defaults defaultsFor(wb::GearType t)
         d.g.nosArm_mm = -400;
     }
     return d;
+}
+
+// Los campos opcionales aceptan coma o punto como separador decimal
+bool parseField(const QString &text, double &out)
+{
+    QString t = text.trimmed();
+    if (t.isEmpty())
+        return false;
+    t.replace(',', '.');
+    bool ok = false;
+    const double v = t.toDouble(&ok);
+    if (!ok || !std::isfinite(v))
+        return false;
+    out = v;
+    return true;
+}
+
+QString fmtField(double v, int decimals)
+{
+    QString s = QString::number(v, 'f', decimals);
+    s.replace('.', QLocale().decimalPoint());
+    return s;
 }
 
 } // namespace
@@ -266,6 +289,34 @@ QWidget *MainWindow::buildDataPage()
         grid->addWidget(weights_[i], i + 1, 1);
         grid->addWidget(arms_[i], i + 1, 2);
     }
+    // --- MAC y LEMAC (opcionales) ---
+    const QRegularExpression numRx("^-?[0-9]*[.,]?[0-9]*$");
+    macEdit_ = new QLineEdit;
+    lemacEdit_ = new QLineEdit;
+    for (QLineEdit *e : {macEdit_, lemacEdit_}) {
+        e->setPlaceholderText("Opcional");
+        e->setValidator(new QRegularExpressionValidator(numRx, e));
+        e->setMinimumWidth(120);
+    }
+    macEdit_->setToolTip("Longitud de la cuerda media aerodinámica. "
+                         "Si MAC o LEMAC están vacíos, no se calcula el %MAC.");
+    lemacEdit_->setToolTip("Brazo del borde de ataque de la MAC, medido desde el datum. "
+                           "Si MAC o LEMAC están vacíos, no se calcula el %MAC.");
+    macUnitLabel_ = new QLabel;
+    lemacUnitLabel_ = new QLabel;
+    grid->addWidget(new QLabel("MAC"), 4, 0);
+    grid->addWidget(macEdit_, 4, 1);
+    grid->addWidget(macUnitLabel_, 4, 2);
+    grid->addWidget(new QLabel("LEMAC"), 5, 0);
+    grid->addWidget(lemacEdit_, 5, 1);
+    grid->addWidget(lemacUnitLabel_, 5, 2);
+
+    // Si cambia un dato, el resultado anterior queda obsoleto
+    connect(macEdit_, &QLineEdit::textChanged, this,
+            [this](const QString &) { if (!updating_) clearResults(); });
+    connect(lemacEdit_, &QLineEdit::textChanged, this,
+            [this](const QString &) { if (!updating_) clearResults(); });
+
     root->addWidget(gearBox);
 
     // --- Elementos adicionales ---
@@ -297,20 +348,24 @@ QWidget *MainWindow::buildDataPage()
 
     // --- Resultado ---
     auto *resBox = new QGroupBox("Resultado");
-    auto *form = new QFormLayout(resBox);
+    resultForm_ = new QFormLayout(resBox);
     emptyWeightLabel_ = new QLabel;
     emptyCgLabel_ = new QLabel;
     totalWeightLabel_ = new QLabel;
     cgLabel_ = new QLabel;
     momentLabel_ = new QLabel;
+    macEmptyLabel_ = new QLabel;
+    macFinalLabel_ = new QLabel;
     statusLabel_ = new QLabel;
     statusLabel_->setWordWrap(true);
-    form->addRow("Peso vacío:", emptyWeightLabel_);
-    form->addRow("CG vacío:", emptyCgLabel_);
-    form->addRow("Peso final:", totalWeightLabel_);
-    form->addRow("CG final:", cgLabel_);
-    form->addRow("Momento final:", momentLabel_);
-    form->addRow(statusLabel_);
+    resultForm_->addRow("Peso vacío:", emptyWeightLabel_);
+    resultForm_->addRow("CG vacío:", emptyCgLabel_);
+    resultForm_->addRow("Peso final:", totalWeightLabel_);
+    resultForm_->addRow("CG final:", cgLabel_);
+    resultForm_->addRow("Momento final:", momentLabel_);
+    resultForm_->addRow("%MAC vacío:", macEmptyLabel_);
+    resultForm_->addRow("%MAC final:", macFinalLabel_);
+    resultForm_->addRow(statusLabel_);
     root->addWidget(resBox);
 
     // --- Botones ---
@@ -382,6 +437,11 @@ void MainWindow::updateSuffixes()
         er.arm->setSuffix(as);
         er.arm->setDecimals(armDecimals);
     }
+    if (macUnitLabel_) {
+        const QString u = imperial_ ? "in" : "mm";
+        macUnitLabel_->setText(u);
+        lemacUnitLabel_->setText(u);
+    }
 }
 
 wb::WeighingData MainWindow::readWeighing() const
@@ -435,6 +495,24 @@ void MainWindow::clearResults()
     statusLabel_->clear();
     if (exportButton_)
         exportButton_->setVisible(false);
+    if (resultForm_) {
+        resultForm_->setRowVisible(macEmptyLabel_, false);
+        resultForm_->setRowVisible(macFinalLabel_, false);
+    }
+}
+
+MainWindow::MacInput MainWindow::readMac() const
+{
+    MacInput m;
+    double mac = 0, lemac = 0;
+    // Si cualquiera de los dos está vacío (o no es un número), no se incluye
+    if (parseField(macEdit_->text(), mac) && parseField(lemacEdit_->text(), lemac)) {
+        m.mac_mm   = imperial_ ? wb::inToMm(mac)   : mac;
+        m.lemac_mm = imperial_ ? wb::inToMm(lemac) : lemac;
+        m.present = (m.mac_mm > 0);
+        m.invalid = !m.present;
+    }
+    return m;
 }
 
 void MainWindow::onUnitsChanged(int index)
@@ -446,6 +524,16 @@ void MainWindow::onUnitsChanged(int index)
     const std::vector<wb::Station> extras = readExtras();
 
     updating_ = true;
+    auto convertEdit = [this, index](QLineEdit *e) {
+        double v = 0;
+        if (!parseField(e->text(), v))
+            return;
+        const double mm = imperial_ ? wb::inToMm(v) : v;   // imperial_ todavía es el valor anterior
+        const bool toImperial = (index == 1);
+        e->setText(fmtField(toImperial ? wb::mmToIn(mm) : mm, toImperial ? 2 : 1));
+    };
+    convertEdit(macEdit_);
+    convertEdit(lemacEdit_);
     imperial_ = (index == 1);
     updateSuffixes();
     writeValues(w, g);
@@ -494,9 +582,19 @@ void MainWindow::onCalculate()
                               .arg(total.moment_kgmm, 0, 'f', 0)
                               .arg(wb::momentToLbIn(total.moment_kgmm), 0, 'f', 0));
 
-    statusLabel_->setText(QString("Incluye %1 elemento(s) adicional(es).")
-                              .arg(extras.size()));
+    QString status = QString("Incluye %1 elemento(s) adicional(es).").arg(extras.size());
+    const MacInput mac = readMac();
+    if (mac.present) {
+        auto fmtPct = [](double v) { return QString("%1 %").arg(v, 0, 'f', 1); };
+        macEmptyLabel_->setText(fmtPct(wb::percentMac(empty.cg_mm, mac.lemac_mm, mac.mac_mm)));
+        macFinalLabel_->setText(fmtPct(wb::percentMac(total.cg_mm, mac.lemac_mm, mac.mac_mm)));
+    } else if (mac.invalid) {
+        status += "\nLa MAC debe ser mayor que cero: no se calcula el %MAC.";
+    }
+    resultForm_->setRowVisible(macEmptyLabel_, mac.present);
+    resultForm_->setRowVisible(macFinalLabel_, mac.present);
 
+    statusLabel_->setText(status);
     exportButton_->setVisible(true);
 }
 
@@ -613,6 +711,8 @@ struct LoadedData {
     wb::WeighingData w;
     wb::GearConfig g;
     std::vector<wb::Station> extras;
+    bool hasMac = false;
+    double mac_mm = 0, lemac_mm = 0;
 };
 
 // Devuelve una cadena vacía si todo está bien; si no, el motivo del error.
@@ -653,6 +753,13 @@ QString parseFile(const QByteArray &bytes, LoadedData &d)
         return "Faltan datos del pesaje o tienen valores fuera de rango.";
     d.g.type = d.type;
 
+    if (wt.contains("mac_mm") || wt.contains("lemac_mm")) {
+        if (!readNum(wt, "mac_mm", 0.001, kMaxArm_mm, d.mac_mm) ||
+            !readNum(wt, "lemac_mm", -kMaxArm_mm, kMaxArm_mm, d.lemac_mm))
+            return "MAC o LEMAC tienen valores faltantes o fuera de rango.";
+        d.hasMac = true;
+    }
+
     const QJsonArray extras = root.value("extras").toArray();
     for (const QJsonValue &v : extras) {
         const QJsonObject o = v.toObject();
@@ -686,6 +793,11 @@ void MainWindow::onSave()
     weighing["third_wheel_kg"]     = w.nose_kg;
     weighing["main_arm_mm"]        = g.mainArm_mm;
     weighing["third_wheel_arm_mm"] = g.nosArm_mm;
+    const MacInput mac = readMac();
+    if (mac.present) {
+        weighing["mac_mm"]   = mac.mac_mm;
+        weighing["lemac_mm"] = mac.lemac_mm;
+    }
 
     QJsonArray extras;
     for (const wb::Station &s : readExtras()) {
@@ -814,6 +926,13 @@ void MainWindow::onLoad()
 
     updateSuffixes();
     writeValues(d.w, d.g);
+    if (d.hasMac) {
+        macEdit_->setText(fmtField(imperial_ ? wb::mmToIn(d.mac_mm) : d.mac_mm, imperial_ ? 2 : 1));
+        lemacEdit_->setText(fmtField(imperial_ ? wb::mmToIn(d.lemac_mm) : d.lemac_mm, imperial_ ? 2 : 1));
+    } else {
+        macEdit_->clear();
+        lemacEdit_->clear();
+    }
     updating_ = false;
 
     clearResults();
@@ -831,6 +950,7 @@ void MainWindow::onExportPdf()
     const std::vector<wb::Station> extras = readExtras();
     const wb::Result empty = wb::emptyFromWeighing(g, w);
     const wb::Result total = wb::compute(empty, extras);
+    const MacInput mac = readMac();
 
     if (empty.weight_kg <= 0 || total.weight_kg <= 0) {
         QMessageBox::warning(this, "Exportar PDF",
@@ -906,6 +1026,15 @@ void MainWindow::onExportPdf()
     h += wheelRow("Principal derecha", w.rightMain_kg, g.mainArm_mm);
     h += wheelRow(thirdWheel, w.nose_kg, g.nosArm_mm);
     h += "</table>";
+    if (mac.present) {
+        h += "<br>" + tableOpen;
+        h += "<tr>" + th("Dato") + th("Valor (mm)") + th("Valor (in)") + "</tr>";
+        h += "<tr>" + td("<b>MAC</b>") + td(num(mac.mac_mm, 1), true)
+             + td(num(wb::mmToIn(mac.mac_mm), 2), true) + "</tr>";
+        h += "<tr>" + td("<b>LEMAC</b>") + td(num(mac.lemac_mm, 1), true)
+             + td(num(wb::mmToIn(mac.lemac_mm), 2), true) + "</tr>";
+        h += "</table>";
+    }
 
     // --- Elementos adicionales ---
     h += "<h3>Elementos adicionales</h3>";
@@ -940,6 +1069,15 @@ void MainWindow::onExportPdf()
                 num(wb::mmToIn(total.cg_mm), 2) + " in");
     h += resRow("Momento final", num(total.moment_kgmm, 0) + " kg.mm",
                 num(wb::momentToLbIn(total.moment_kgmm), 0) + " lb.in");
+    if (mac.present) {
+        auto pctRow = [&](const QString &label, double cg) {
+            return "<tr>" + td("<b>" + label + "</b>")
+            + "<td colspan=\"2\" align=\"right\">"
+                + num(wb::percentMac(cg, mac.lemac_mm, mac.mac_mm), 1) + " %</td></tr>";
+        };
+        h += pctRow("%MAC vacío", empty.cg_mm);
+        h += pctRow("%MAC final", total.cg_mm);
+    }
     h += "</table>";
     h += QString("<p>Incluye %1 elemento(s) adicional(es).</p>").arg(extras.size());
 

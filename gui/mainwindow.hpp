@@ -13,6 +13,7 @@ class QDateEdit;
 class QLineEdit;
 class QScrollArea;
 class QVBoxLayout;
+class QFormLayout;
 
 class MainWindow : public QMainWindow
 {
@@ -32,6 +33,13 @@ private slots:
     void onUnitsChanged(int index);
 
 private:
+    struct MacInput {
+        bool present = false;   // ambos completos y MAC > 0
+        bool invalid = false;   // ambos completos pero MAC <= 0
+        double mac_mm = 0;
+        double lemac_mm = 0;
+    };
+    MacInput readMac() const;
     void removeExtraRow(QWidget *row);
     std::vector<wb::Station> readExtras() const;   // devuelve kg y mm
     QWidget *buildSelectionPage();
@@ -72,6 +80,13 @@ private:
     QLabel *totalWeightLabel_ = nullptr;
     QLabel *cgLabel_ = nullptr;
     QLabel *momentLabel_ = nullptr;
+    QLineEdit *macEdit_ = nullptr;
+    QLineEdit *lemacEdit_ = nullptr;
+    QLabel *macUnitLabel_ = nullptr;
+    QLabel *lemacUnitLabel_ = nullptr;
+    QFormLayout *resultForm_ = nullptr;
+    QLabel *macEmptyLabel_ = nullptr;
+    QLabel *macFinalLabel_ = nullptr;
     QLabel *statusLabel_ = nullptr;
     QPushButton *exportButton_ = nullptr;
     QLabel *emptyWeightLabel_ = nullptr;
