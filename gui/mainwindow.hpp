@@ -21,7 +21,10 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
 private slots:
-     void onAddExtra();
+    void onExportPdf();
+    void onSave();
+    void onLoad();
+    void onAddExtra();
     void onGearSelectionChanged();
     void onNext();
     void onBack();
@@ -46,6 +49,7 @@ private:
     wb::GearType currentType_ = wb::GearType::Tricycle;
     bool imperial_ = false;
     bool updating_ = false;
+    QString lastDir_;   // última carpeta usada en los diálogos de archivos
 
     QStackedWidget *stack_ = nullptr;
 
@@ -69,6 +73,7 @@ private:
     QLabel *cgLabel_ = nullptr;
     QLabel *momentLabel_ = nullptr;
     QLabel *statusLabel_ = nullptr;
+    QPushButton *exportButton_ = nullptr;
     QLabel *emptyWeightLabel_ = nullptr;
     QLabel *emptyCgLabel_ = nullptr;
 

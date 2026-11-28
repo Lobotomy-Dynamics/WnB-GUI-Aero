@@ -20,6 +20,28 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSignalBlocker>
+#include <QStatusBar>
+#include <cmath>
+#include <QDateTime>
+#include <QMarginsF>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPdfWriter>
+#include <QTextDocument>
+#include <QAbstractTextDocumentLayout>
+#include <QColor>
+#include <QPainter>
 
 namespace {
 
@@ -294,12 +316,23 @@ QWidget *MainWindow::buildDataPage()
     // --- Botones ---
     auto *buttons = new QHBoxLayout;
     auto *backButton = new QPushButton("Volver");
+    auto *saveButton = new QPushButton("Guardar");
+    auto *loadButton = new QPushButton("Cargar");
+    exportButton_ = new QPushButton("Exportar PDF");
+    exportButton_->setVisible(false);   // aparece recién después de calcular
     auto *calcButton = new QPushButton("Calcular");
     calcButton->setDefault(true);
     buttons->addWidget(backButton);
+    buttons->addWidget(saveButton);
+    buttons->addWidget(loadButton);
     buttons->addStretch();
+    buttons->addWidget(exportButton_);
     buttons->addWidget(calcButton);
     root->addLayout(buttons);
+
+    connect(saveButton, &QPushButton::clicked, this, &MainWindow::onSave);
+    connect(loadButton, &QPushButton::clicked, this, &MainWindow::onLoad);
+    connect(exportButton_, &QPushButton::clicked, this, &MainWindow::onExportPdf);
 
     // --- Conexiones ---
     connect(backButton, &QPushButton::clicked, this, &MainWindow::onBack);
@@ -400,6 +433,8 @@ void MainWindow::clearResults()
     cgLabel_->setText(dash);
     momentLabel_->setText(dash);
     statusLabel_->clear();
+    if (exportButton_)
+        exportButton_->setVisible(false);
 }
 
 void MainWindow::onUnitsChanged(int index)
@@ -461,6 +496,8 @@ void MainWindow::onCalculate()
 
     statusLabel_->setText(QString("Incluye %1 elemento(s) adicional(es).")
                               .arg(extras.size()));
+
+    exportButton_->setVisible(true);
 }
 
 void MainWindow::onAddExtra()
@@ -529,4 +566,454 @@ std::vector<wb::Station> MainWindow::readExtras() const
         out.push_back(s);
     }
     return out;
+}
+
+// ======================= Guardado y carga (JSON) =======================
+
+namespace {
+
+const int kFileVersion = 1;
+
+// Límites de validación al cargar (en kg y mm). 45000 kg equivale a unas
+// 99200 lb, así que entra en los campos tanto en métrico como en imperial.
+const double kMaxWeight_kg = 45000.0;
+const double kMaxArm_mm = 100000.0;
+
+const char *gearTypeToString(wb::GearType t)
+{
+    return t == wb::GearType::Taildragger ? "taildragger" : "tricycle";
+}
+
+bool gearTypeFromString(const QString &s, wb::GearType &out)
+{
+    if (s == "tricycle")    { out = wb::GearType::Tricycle;    return true; }
+    if (s == "taildragger") { out = wb::GearType::Taildragger; return true; }
+    return false;
+}
+
+bool readNum(const QJsonObject &o, const char *key,
+             double min, double max, double &out)
+{
+    const QJsonValue v = o.value(key);
+    if (!v.isDouble())
+        return false;
+    const double d = v.toDouble();
+    if (!std::isfinite(d) || d < min || d > max)
+        return false;
+    out = d;
+    return true;
+}
+
+// Todo lo que se lee de un archivo, ya validado
+struct LoadedData {
+    wb::GearType type = wb::GearType::Tricycle;
+    bool imperial = false;
+    QString scaleModel, aircraftModel, registration, operatorName;
+    QDate date;
+    wb::WeighingData w;
+    wb::GearConfig g;
+    std::vector<wb::Station> extras;
+};
+
+// Devuelve una cadena vacía si todo está bien; si no, el motivo del error.
+QString parseFile(const QByteArray &bytes, LoadedData &d)
+{
+    QJsonParseError perr;
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes, &perr);
+    if (perr.error != QJsonParseError::NoError)
+        return "El archivo no es un JSON válido: " + perr.errorString();
+    if (!doc.isObject())
+        return "El archivo no tiene el formato esperado.";
+
+    const QJsonObject root = doc.object();
+
+    const int version = root.value("version").toInt(0);
+    if (version < 1)
+        return "El archivo no es un pesaje de esta aplicación (falta la versión).";
+    if (version > kFileVersion)
+        return "El archivo fue creado con una versión más nueva de la aplicación.";
+
+    if (!gearTypeFromString(root.value("gear_type").toString(), d.type))
+        return "Tipo de tren de aterrizaje desconocido.";
+    d.imperial = (root.value("units").toString() == "imperial");
+
+    const QJsonObject info = root.value("info").toObject();
+    d.scaleModel    = info.value("scale_model").toString();
+    d.aircraftModel = info.value("aircraft_model").toString();
+    d.registration  = info.value("registration").toString().toUpper();
+    d.operatorName  = info.value("operator").toString();
+    d.date = QDate::fromString(info.value("date").toString(), Qt::ISODate);
+
+    const QJsonObject wt = root.value("weighing").toObject();
+    if (!readNum(wt, "left_main_kg",  0, kMaxWeight_kg, d.w.leftMain_kg) ||
+        !readNum(wt, "right_main_kg", 0, kMaxWeight_kg, d.w.rightMain_kg) ||
+        !readNum(wt, "third_wheel_kg", 0, kMaxWeight_kg, d.w.nose_kg) ||
+        !readNum(wt, "main_arm_mm", -kMaxArm_mm, kMaxArm_mm, d.g.mainArm_mm) ||
+        !readNum(wt, "third_wheel_arm_mm", -kMaxArm_mm, kMaxArm_mm, d.g.nosArm_mm))
+        return "Faltan datos del pesaje o tienen valores fuera de rango.";
+    d.g.type = d.type;
+
+    const QJsonArray extras = root.value("extras").toArray();
+    for (const QJsonValue &v : extras) {
+        const QJsonObject o = v.toObject();
+        wb::Station s;
+        s.name = o.value("name").toString().toStdString();
+        if (!readNum(o, "weight_kg", -kMaxWeight_kg, kMaxWeight_kg, s.weight_kg) ||
+            !readNum(o, "arm_mm", -kMaxArm_mm, kMaxArm_mm, s.arm_mm))
+            return "Un elemento adicional tiene datos faltantes o fuera de rango.";
+        d.extras.push_back(s);
+    }
+    return QString();
+}
+
+} // namespace
+
+void MainWindow::onSave()
+{
+    const wb::WeighingData w = readWeighing();
+    const wb::GearConfig g = readGear();
+
+    QJsonObject info;
+    info["scale_model"]    = scaleModelEdit_->text().trimmed();
+    info["date"]           = dateEdit_->date().toString(Qt::ISODate);
+    info["aircraft_model"] = aircraftModelEdit_->text().trimmed();
+    info["registration"]   = registrationEdit_->text().trimmed();
+    info["operator"]       = operatorEdit_->text().trimmed();
+
+    QJsonObject weighing;
+    weighing["left_main_kg"]       = w.leftMain_kg;
+    weighing["right_main_kg"]      = w.rightMain_kg;
+    weighing["third_wheel_kg"]     = w.nose_kg;
+    weighing["main_arm_mm"]        = g.mainArm_mm;
+    weighing["third_wheel_arm_mm"] = g.nosArm_mm;
+
+    QJsonArray extras;
+    for (const wb::Station &s : readExtras()) {
+        QJsonObject o;
+        o["name"]      = QString::fromStdString(s.name);
+        o["weight_kg"] = s.weight_kg;
+        o["arm_mm"]    = s.arm_mm;
+        extras.append(o);
+    }
+
+    QJsonObject root;
+    root["version"]   = kFileVersion;
+    root["gear_type"] = gearTypeToString(currentType_);
+    root["units"]     = imperial_ ? "imperial" : "metric";
+    root["info"]      = info;
+    root["weighing"]  = weighing;
+    root["extras"]    = extras;
+
+    // Nombre sugerido: matrícula + fecha
+    QString base = registrationEdit_->text().trimmed();
+    base.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_");
+    if (base.isEmpty())
+        base = "pesaje";
+    const QString dir = lastDir_.isEmpty() ? QDir::homePath() : lastDir_;
+    const QString suggested = QDir(dir).filePath(
+        base + "_" + dateEdit_->date().toString("yyyy-MM-dd") + ".json");
+
+    QString path = QFileDialog::getSaveFileName(
+        this, "Guardar pesaje", suggested, "Archivos JSON (*.json)");
+    if (path.isEmpty())
+        return;   // el usuario canceló
+    if (!path.endsWith(".json", Qt::CaseInsensitive))
+        path += ".json";
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, "Guardar",
+                             "No se pudo abrir el archivo para escribir:\n" + file.errorString());
+        return;
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        QMessageBox::warning(this, "Guardar",
+                             "No se pudo guardar el archivo:\n" + file.errorString());
+        return;
+    }
+
+    lastDir_ = QFileInfo(path).absolutePath();
+    statusBar()->showMessage("Guardado: " + QDir::toNativeSeparators(path), 5000);
+}
+
+void MainWindow::onLoad()
+{
+    const QString dir = lastDir_.isEmpty() ? QDir::homePath() : lastDir_;
+    const QString path = QFileDialog::getOpenFileName(
+        this, "Cargar pesaje", dir, "Archivos JSON (*.json);;Todos los archivos (*)");
+    if (path.isEmpty())
+        return;   // el usuario canceló
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, "Cargar",
+                             "No se pudo abrir el archivo:\n" + file.errorString());
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    file.close();
+
+    // Se valida todo antes de tocar la pantalla: si hay un error, no cambia nada
+    LoadedData d;
+    const QString error = parseFile(bytes, d);
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, "Cargar", error);
+        return;
+    }
+
+    lastDir_ = QFileInfo(path).absolutePath();
+
+    // --- Configuración de tren ---
+    currentType_ = d.type;
+    const GearInfo &gi = infoFor(currentType_);
+    gearTitleLabel_->setText("Configuración: " + QString::fromUtf8(gi.name));
+    thirdWheelLabel_->setText(QString::fromUtf8(gi.thirdWheel));
+    for (int i = 0; i < gearList_->count(); ++i) {
+        if (gearList_->item(i)->data(Qt::UserRole).toInt() == static_cast<int>(d.type)) {
+            gearList_->setCurrentRow(i);
+            break;
+        }
+    }
+
+    // --- Información general ---
+    scaleModelEdit_->setText(d.scaleModel);
+    aircraftModelEdit_->setText(d.aircraftModel);
+    registrationEdit_->setText(d.registration);
+    operatorEdit_->setText(d.operatorName);
+    if (d.date.isValid())
+        dateEdit_->setDate(d.date);
+
+    // --- Unidades, elementos adicionales y pesaje ---
+    updating_ = true;
+
+    const std::vector<QWidget *> oldRows = [this] {
+        std::vector<QWidget *> v;
+        for (const ExtraRow &er : extraRows_)
+            v.push_back(er.widget);
+        return v;
+    }();
+    for (QWidget *row : oldRows)
+        removeExtraRow(row);
+
+    imperial_ = d.imperial;
+    {
+        const QSignalBlocker blocker(unitsCombo_);
+        unitsCombo_->setCurrentIndex(imperial_ ? 1 : 0);
+    }
+
+    for (size_t i = 0; i < d.extras.size(); ++i) {
+        onAddExtra();
+        const ExtraRow &er = extraRows_.back();
+        er.name->setText(QString::fromStdString(d.extras[i].name));
+        er.weight->setValue(imperial_ ? wb::kgToLb(d.extras[i].weight_kg)
+                                      : d.extras[i].weight_kg);
+        er.arm->setValue(imperial_ ? wb::mmToIn(d.extras[i].arm_mm)
+                                   : d.extras[i].arm_mm);
+    }
+
+    updateSuffixes();
+    writeValues(d.w, d.g);
+    updating_ = false;
+
+    clearResults();
+    statusBar()->showMessage("Cargado: " + QDir::toNativeSeparators(path), 5000);
+}
+
+// ======================= Exportar informe PDF =======================
+
+void MainWindow::onExportPdf()
+{
+    // Se recalcula con los datos actuales; el botón solo está visible
+    // mientras el resultado en pantalla coincide con estos datos.
+    const wb::GearConfig g = readGear();
+    const wb::WeighingData w = readWeighing();
+    const std::vector<wb::Station> extras = readExtras();
+    const wb::Result empty = wb::emptyFromWeighing(g, w);
+    const wb::Result total = wb::compute(empty, extras);
+
+    if (empty.weight_kg <= 0 || total.weight_kg <= 0) {
+        QMessageBox::warning(this, "Exportar PDF",
+                             "Presione Calcular con datos válidos antes de exportar.");
+        return;
+    }
+
+    // --- Elegir dónde guardar ---
+    QString base = registrationEdit_->text().trimmed();
+    base.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_");
+    if (base.isEmpty())
+        base = "pesaje";
+    const QString dir = lastDir_.isEmpty() ? QDir::homePath() : lastDir_;
+    const QString suggested = QDir(dir).filePath(
+        "informe_" + base + "_" + dateEdit_->date().toString("yyyy-MM-dd") + ".pdf");
+
+    QString path = QFileDialog::getSaveFileName(
+        this, "Exportar informe PDF", suggested, "Archivos PDF (*.pdf)");
+    if (path.isEmpty())
+        return;   // el usuario canceló
+    if (!path.endsWith(".pdf", Qt::CaseInsensitive))
+        path += ".pdf";
+
+    // --- Armar el contenido (HTML simple) ---
+    const QString dash = QString::fromUtf8("—");
+    auto esc = [](const QString &s) { return s.toHtmlEscaped(); };
+    auto orDash = [&](const QString &s) {
+        const QString t = s.trimmed();
+        return t.isEmpty() ? dash : esc(t);
+    };
+    auto num = [](double v, int dec) { return QString::number(v, 'f', dec); };
+    auto th = [](const QString &t) {
+        return "<th bgcolor=\"#e6e6e6\" align=\"left\">" + t + "</th>";
+    };
+    auto td = [](const QString &t, bool right = false) {
+        return QString(right ? "<td align=\"right\">" : "<td>") + t + "</td>";
+    };
+    const QString tableOpen =
+        "<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" width=\"100%\">";
+
+    const GearInfo &gi = infoFor(currentType_);
+    const QString thirdWheel = QString::fromUtf8(gi.thirdWheel);
+
+    QString h;
+    h += "<h2 align=\"center\">Informe de Peso y Balance</h2>";
+    h += "<p align=\"center\">Configuración: <b>" + esc(QString::fromUtf8(gi.name))
+         + "</b><br>Generado el "
+         + QDateTime::currentDateTime().toString("dd/MM/yyyy HH:mm") + "</p>";
+
+    // --- Información general del pesado ---
+    auto infoRow = [&](const QString &label, const QString &value) {
+        return "<tr><td width=\"38%\" bgcolor=\"#f2f2f2\"><b>" + label + "</b></td><td>"
+               + value + "</td></tr>";
+    };
+    h += "<h3>Información general del pesado</h3>" + tableOpen;
+    h += infoRow("Modelo de balanza", orDash(scaleModelEdit_->text()));
+    h += infoRow("Fecha de pesado", dateEdit_->date().toString("dd/MM/yyyy"));
+    h += infoRow("Modelo de aeronave", orDash(aircraftModelEdit_->text()));
+    h += infoRow("Matrícula", orDash(registrationEdit_->text()));
+    h += infoRow("Persona a cargo del pesado", orDash(operatorEdit_->text()));
+    h += "</table>";
+
+    // --- Pesaje ---
+    auto wheelRow = [&](const QString &name, double kg, double mm) {
+        return "<tr>" + td(esc(name)) + td(num(kg, 1), true)
+        + td(num(wb::kgToLb(kg), 1), true) + td(num(mm, 1), true)
+            + td(num(wb::mmToIn(mm), 2), true) + "</tr>";
+    };
+    h += "<h3>Pesaje</h3>" + tableOpen;
+    h += "<tr>" + th("Rueda") + th("Peso (kg)") + th("Peso (lb)")
+         + th("Brazo (mm)") + th("Brazo (in)") + "</tr>";
+    h += wheelRow("Principal izquierda", w.leftMain_kg, g.mainArm_mm);
+    h += wheelRow("Principal derecha", w.rightMain_kg, g.mainArm_mm);
+    h += wheelRow(thirdWheel, w.nose_kg, g.nosArm_mm);
+    h += "</table>";
+
+    // --- Elementos adicionales ---
+    h += "<h3>Elementos adicionales</h3>";
+    if (extras.empty()) {
+        h += "<p>Sin elementos adicionales.</p>";
+    } else {
+        h += tableOpen;
+        h += "<tr>" + th("Descripción") + th("Peso (kg)") + th("Peso (lb)")
+             + th("Brazo (mm)") + th("Brazo (in)") + "</tr>";
+        for (const wb::Station &s : extras) {
+            const QString name = QString::fromStdString(s.name);
+            h += wheelRow(name.isEmpty() ? QString("(sin descripción)") : name,
+                          s.weight_kg, s.arm_mm);
+        }
+        h += "</table>";
+    }
+
+    // --- Resultado ---
+    auto resRow = [&](const QString &label, const QString &metric, const QString &imperial) {
+        return "<tr>" + td("<b>" + label + "</b>") + td(metric, true)
+        + td(imperial, true) + "</tr>";
+    };
+    h += "<h3>Resultado</h3>" + tableOpen;
+    h += "<tr>" + th("Concepto") + th("Sistema métrico") + th("Sistema imperial") + "</tr>";
+    h += resRow("Peso vacío", num(empty.weight_kg, 1) + " kg",
+                num(wb::kgToLb(empty.weight_kg), 1) + " lb");
+    h += resRow("CG vacío", num(empty.cg_mm, 1) + " mm",
+                num(wb::mmToIn(empty.cg_mm), 2) + " in");
+    h += resRow("Peso final", num(total.weight_kg, 1) + " kg",
+                num(wb::kgToLb(total.weight_kg), 1) + " lb");
+    h += resRow("CG final", num(total.cg_mm, 1) + " mm",
+                num(wb::mmToIn(total.cg_mm), 2) + " in");
+    h += resRow("Momento final", num(total.moment_kgmm, 0) + " kg.mm",
+                num(wb::momentToLbIn(total.moment_kgmm), 0) + " lb.in");
+    h += "</table>";
+    h += QString("<p>Incluye %1 elemento(s) adicional(es).</p>").arg(extras.size());
+
+    // --- Declaración y firmas ---
+    h += "<br>"
+         "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr>"
+         "<td width=\"50%\" align=\"center\"><br><br><br>"
+         "______________________________<br>Firma de mecánico que lo realizó</td>"
+         "<td width=\"50%\" align=\"center\"><br><br><br>"
+         "______________________________<br>Firma de ingeniero</td>"
+         "</tr></table>";
+
+    h += "<br>" + tableOpen + "<tr><td><i>"
+                              "Firmando este documento me aseguro que los cálculos fueron verificados "
+                              "debidamente y que la aplicación no es responsable ante cualquier falla de "
+                              "cálculo, la seguridad del vuelo debe ser responsabilidad de el personal de "
+                              "mantenimiento o ingeniería."
+                              "</i></td></tr></table>";
+
+    // --- Escribir el PDF ---
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, "Exportar PDF",
+                             "No se pudo abrir el archivo para escribir:\n" + file.errorString());
+        return;
+    }
+    {
+        QPdfWriter writer(&file);
+        writer.setPageSize(QPageSize(QPageSize::A4));
+        writer.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout::Millimeter);
+        writer.setTitle("Informe de Peso y Balance");
+        writer.setCreator("Peso y Balance");
+
+        // Espacio reservado abajo para el pie de página (8 mm)
+        const qreal footerReserve = 8.0 / 25.4 * writer.resolution();
+        const qreal pageW = writer.width();
+        const qreal pageH = writer.height() - footerReserve;
+
+        QTextDocument doc;
+        doc.setDefaultFont(QFont("Arial", 10));
+        doc.documentLayout()->setPaintDevice(&writer);
+        doc.setHtml(h);
+        doc.setPageSize(QSizeF(pageW, pageH));
+
+        QPainter painter(&writer);
+        const int pages = std::max(1, doc.pageCount());
+        for (int p = 0; p < pages; ++p) {
+            if (p > 0)
+                writer.newPage();
+
+            // Contenido de la página p
+            painter.save();
+            painter.translate(0, -p * pageH);
+            doc.drawContents(&painter, QRectF(0, p * pageH, pageW, pageH));
+            painter.restore();
+
+            // Pie de página: chico y discreto
+            painter.save();
+            QFont footerFont("Arial", 6);
+            painter.setFont(footerFont);
+            painter.setPen(QColor(140, 140, 140));
+            painter.drawText(QRectF(0, writer.height() - footerReserve, pageW, footerReserve),
+                             Qt::AlignHCenter | Qt::AlignBottom,
+                             "Desarrollado por Lobotomy Dynamics, Uruguay  |  Licencia GNU 3.0");
+            painter.restore();
+        }
+        painter.end();
+    }   // el writer termina de escribir acá
+    if (!file.commit()) {
+        QMessageBox::warning(this, "Exportar PDF",
+                             "No se pudo guardar el archivo:\n" + file.errorString());
+        return;
+    }
+
+    lastDir_ = QFileInfo(path).absolutePath();
+    statusBar()->showMessage("Informe exportado: " + QDir::toNativeSeparators(path), 5000);
 }
