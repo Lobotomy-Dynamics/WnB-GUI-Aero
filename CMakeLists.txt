@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(WeightBalance LANGUAGES CXX)
+project(WeightBalance VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +28,7 @@ add_executable(wb_gui
     gui/mainwindow.cpp
 )
 target_link_libraries(wb_gui PRIVATE wbcore Qt6::Widgets)
+target_compile_definitions(wb_gui PRIVATE APP_VERSION="${PROJECT_VERSION}")
 set_target_properties(wb_gui PROPERTIES
     AUTOMOC ON
     WIN32_EXECUTABLE ON
