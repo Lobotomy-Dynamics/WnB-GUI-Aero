@@ -1,5 +1,6 @@
 #include "mainwindow.hpp"
 #include "wb_units.hpp"
+#include "gearview.hpp"
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -43,6 +44,7 @@
 #include <QColor>
 #include <QPainter>
 #include <QRegularExpressionValidator>
+#include <QShortcut>
 
 namespace {
 
@@ -124,6 +126,16 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(QString("Peso y Balance v%1").arg(QString::fromLatin1(APP_VERSION)));
+    resize(1000, 720);   // tamaño al "restaurar" desde maximizada
+
+    // F11 alterna entre maximizada y pantalla completa
+    auto *fullScreenKey = new QShortcut(QKeySequence(Qt::Key_F11), this);
+    connect(fullScreenKey, &QShortcut::activated, this, [this]() {
+        if (isFullScreen())
+            showMaximized();
+        else
+            showFullScreen();
+    });
 
     stack_ = new QStackedWidget(this);
     stack_->addWidget(buildSelectionPage());   // índice 0
@@ -150,11 +162,17 @@ QWidget *MainWindow::buildSelectionPage()
         auto *item = new QListWidgetItem(QString::fromUtf8(gi.name), gearList_);
         item->setData(Qt::UserRole, static_cast<int>(gi.type));
     }
-    root->addWidget(gearList_);
+    auto *mid = new QHBoxLayout;      // lista a la izquierda, dibujo a la derecha
+    auto *left = new QVBoxLayout;
+    left->addWidget(gearList_);
 
     gearDescLabel_ = new QLabel;
     gearDescLabel_->setWordWrap(true);
-    root->addWidget(gearDescLabel_);
+    left->addWidget(gearDescLabel_);
+    mid->addLayout(left, 1);
+    gearView_ = new GearView;
+    mid->addWidget(gearView_, 1);
+    root->addLayout(mid, 1);
 
     auto *buttons = new QHBoxLayout;
     buttons->addStretch();
@@ -185,10 +203,12 @@ void MainWindow::onGearSelectionChanged()
 {
     const bool hasSelection = gearList_->currentRow() >= 0;
     nextButton_->setEnabled(hasSelection);
-    if (hasSelection)
+    if (hasSelection) {
         gearDescLabel_->setText(QString::fromUtf8(infoFor(selectedType()).description));
-    else
+        gearView_->setGearType(selectedType());
+    } else {
         gearDescLabel_->clear();
+    }
 }
 
 void MainWindow::onNext()
@@ -217,7 +237,15 @@ void MainWindow::onBack()
 QWidget *MainWindow::buildDataPage()
 {
     auto *page = new QWidget;
-    auto *root = new QVBoxLayout(page);
+    auto *outer = new QVBoxLayout(page);   // scroll arriba + botones abajo
+
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *content = new QWidget;
+    auto *root = new QVBoxLayout(content);  // todo el contenido va acá
+    scroll->setWidget(content);
+    outer->addWidget(scroll, 1);
 
     // --- Encabezado: configuración elegida + unidades ---
     auto *top = new QHBoxLayout;
@@ -325,21 +353,21 @@ QWidget *MainWindow::buildDataPage()
 
     extrasScroll_ = new QScrollArea;
     extrasScroll_->setWidgetResizable(true);
-    extrasScroll_->setFixedHeight(150);   // alto fijo: la ventana no crece
+    extrasScroll_->setMinimumHeight(110);   // crece si hay espacio, scrollea si no
 
     auto *extrasContent = new QWidget;
     extrasLayout_ = new QVBoxLayout(extrasContent);
     extrasLayout_->setContentsMargins(4, 4, 4, 4);
     extrasLayout_->addStretch();          // mantiene las filas arriba
     extrasScroll_->setWidget(extrasContent);
-    extrasBoxLayout->addWidget(extrasScroll_);
+    extrasBoxLayout->addWidget(extrasScroll_, 1);
 
     auto *addExtraButton = new QPushButton("Agregar elemento");
     auto *extrasButtons = new QHBoxLayout;
     extrasButtons->addWidget(addExtraButton);
     extrasButtons->addStretch();
     extrasBoxLayout->addLayout(extrasButtons);
-    root->addWidget(extrasBox);
+    root->addWidget(extrasBox, 1);
 
     connect(addExtraButton, &QPushButton::clicked, this, &MainWindow::onAddExtra);
 
@@ -383,7 +411,7 @@ QWidget *MainWindow::buildDataPage()
     buttons->addStretch();
     buttons->addWidget(exportButton_);
     buttons->addWidget(calcButton);
-    root->addLayout(buttons);
+    outer->addLayout(buttons);
 
     connect(saveButton, &QPushButton::clicked, this, &MainWindow::onSave);
     connect(loadButton, &QPushButton::clicked, this, &MainWindow::onLoad);

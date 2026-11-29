@@ -14,6 +14,7 @@ class QLineEdit;
 class QScrollArea;
 class QVBoxLayout;
 class QFormLayout;
+class GearView;
 
 class MainWindow : public QMainWindow
 {
@@ -65,6 +66,7 @@ private:
     QListWidget *gearList_ = nullptr;
     QLabel *gearDescLabel_ = nullptr;
     QPushButton *nextButton_ = nullptr;
+    GearView *gearView_ = nullptr;
 
     // Página 2: datos y cálculo
     QLineEdit *scaleModelEdit_ = nullptr;
