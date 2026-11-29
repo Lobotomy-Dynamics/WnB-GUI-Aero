@@ -12,6 +12,16 @@ Result emptyFromWeighing(const GearConfig& g, const WeighingData& w) {
     return r;
 }
 
+Result emptyFromPoints(const std::vector<WheelPoint>& pts) {
+    Result r;
+    for (const auto& p : pts) {
+        r.weight_kg   += p.weight_kg;
+        r.moment_kgmm += p.weight_kg * p.arm_mm;
+    }
+    r.cg_mm = (r.weight_kg > 0) ? r.moment_kgmm / r.weight_kg : 0;
+    return r;
+}
+
 Result compute(const Result& empty, const std::vector<Station>& st) {
     Result r = empty;
     for (const auto& s : st) {

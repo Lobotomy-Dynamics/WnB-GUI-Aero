@@ -7,7 +7,7 @@
 namespace wb {
 
 // ---------- Tren de aterrizaje ----------
-enum class GearType { Tricycle, Taildragger };
+enum class GearType { Tricycle, Taildragger, TricycleDualMain };
 
 // Brazos medidos desde el datum (pueden ser negativos).
 struct GearConfig {
@@ -40,6 +40,15 @@ struct Result {
 
 // Peso vacío y CG a partir del pesaje (tren triciclo).
 Result emptyFromWeighing(const GearConfig& g, const WeighingData& w);
+
+// Punto de pesaje genérico (una rueda): peso medido y brazo.
+struct WheelPoint {
+    double weight_kg = 0;
+    double arm_mm = 0;
+};
+
+// Peso vacío y CG a partir de cualquier cantidad de puntos de pesaje.
+Result emptyFromPoints(const std::vector<WheelPoint>& points);
 
 // ---------- Estaciones de carga ----------
 struct Station {
