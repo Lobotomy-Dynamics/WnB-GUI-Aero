@@ -14,6 +14,7 @@ class QLineEdit;
 class QScrollArea;
 class QVBoxLayout;
 class QFormLayout;
+class GearView;
 
 class MainWindow : public QMainWindow
 {
@@ -33,6 +34,7 @@ private slots:
     void onUnitsChanged(int index);
 
 private:
+    static constexpr int kMaxWheels = 5;
     struct MacInput {
         bool present = false;   // ambos completos y MAC > 0
         bool invalid = false;   // ambos completos pero MAC <= 0
@@ -47,9 +49,10 @@ private:
 
     wb::GearType selectedType() const;
     QDoubleSpinBox *makeSpin(double min, double max, int decimals);
-    wb::WeighingData readWeighing() const;   // devuelve kg
-    wb::GearConfig   readGear() const;       // devuelve mm
-    void writeValues(const wb::WeighingData &w, const wb::GearConfig &g);
+    std::vector<wb::WheelPoint> readWheels() const;   // devuelve kg y mm
+    void writeWheels(const std::vector<wb::WheelPoint> &points);
+    void applyGearLayout();   // filas visibles, nombres y brazos compartidos
+    void syncArms();
     void loadDefaults(wb::GearType type);
     void updateSuffixes();
     void clearResults();
@@ -65,6 +68,7 @@ private:
     QListWidget *gearList_ = nullptr;
     QLabel *gearDescLabel_ = nullptr;
     QPushButton *nextButton_ = nullptr;
+    GearView *gearView_ = nullptr;
 
     // Página 2: datos y cálculo
     QLineEdit *scaleModelEdit_ = nullptr;
@@ -73,10 +77,12 @@ private:
     QLineEdit *registrationEdit_ = nullptr;
     QLineEdit *operatorEdit_ = nullptr;
     QLabel *gearTitleLabel_ = nullptr;
-    QLabel *thirdWheelLabel_ = nullptr;
+    QLabel *wheelLabels_[kMaxWheels] = {};
     QComboBox *unitsCombo_ = nullptr;
-    QDoubleSpinBox *weights_[3] = {};   // 0 = izq, 1 = der, 2 = nariz/cola
-    QDoubleSpinBox *arms_[3] = {};
+    QDoubleSpinBox *weights_[kMaxWheels] = {};
+    QDoubleSpinBox *arms_[kMaxWheels] = {};
+    int wheelCount_ = 3;                           // filas en uso
+    int armSource_[kMaxWheels] = {0, 1, 2, 3, 4};  // fila de la que copia el brazo
     QLabel *totalWeightLabel_ = nullptr;
     QLabel *cgLabel_ = nullptr;
     QLabel *momentLabel_ = nullptr;

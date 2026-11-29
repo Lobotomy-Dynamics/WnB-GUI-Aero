@@ -26,6 +26,8 @@ add_executable(wb_gui
     gui/main.cpp
     gui/mainwindow.hpp
     gui/mainwindow.cpp
+    gui/gearview.cpp
+    gui/gearview.hpp
 )
 target_link_libraries(wb_gui PRIVATE wbcore Qt6::Widgets)
 target_compile_definitions(wb_gui PRIVATE APP_VERSION="${PROJECT_VERSION}")

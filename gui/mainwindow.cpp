@@ -1,5 +1,6 @@
 #include "mainwindow.hpp"
 #include "wb_units.hpp"
+#include "gearview.hpp"
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -43,27 +44,46 @@
 #include <QColor>
 #include <QPainter>
 #include <QRegularExpressionValidator>
+#include <QShortcut>
 
 namespace {
 
-// Para sumar una configuración nueva: agregar el valor al enum GearType
-// en wb_core.hpp, una entrada acá en kGears y otra en defaultsFor().
+// Para sumar una configuración nueva: agregar el valor al enum GearType en
+// wb_core.hpp, una entrada en kGears (con sus ruedas), otra en defaultsFor(),
+// los dos casos de guardado (gearTypeToString / gearTypeFromString) y el
+// dibujo en GearView.
+struct WheelDef {
+    const char *name;
+    int armGroup;     // las ruedas con el mismo grupo comparten el brazo
+};
+
 struct GearInfo {
     wb::GearType type;
     const char *name;
     const char *description;
-    const char *thirdWheel;   // nombre de la rueda auxiliar
+    int wheelCount;
+    WheelDef wheels[5];
 };
 
 const GearInfo kGears[] = {
     { wb::GearType::Tricycle,
      "Triciclo (rueda de nariz)",
      "Dos ruedas principales detrás del CG y una rueda de nariz adelante.",
-     "Nariz" },
+     3,
+     { {"Principal izquierda", 0}, {"Principal derecha", 0}, {"Nariz", 1} } },
     { wb::GearType::Taildragger,
      "Convencional (rueda de cola)",
      "Dos ruedas principales delante del CG y una rueda de cola atrás.",
-     "Cola" },
+     3,
+     { {"Principal izquierda", 0}, {"Principal derecha", 0}, {"Cola", 1} } },
+    { wb::GearType::TricycleDualMain,
+     "Triciclo con dos trenes principales",
+     "Rueda de nariz y dos trenes principales en estaciones distintas, cada "
+     "uno con rueda izquierda y derecha. Cinco pesos y tres brazos.",
+     5,
+     { {"Nariz", 0},
+      {"Tren principal 1 - izquierda", 1}, {"Tren principal 1 - derecha", 1},
+      {"Tren principal 2 - izquierda", 2}, {"Tren principal 2 - derecha", 2} } },
     };
 
 const GearInfo &infoFor(wb::GearType t)
@@ -74,26 +94,18 @@ const GearInfo &infoFor(wb::GearType t)
     return kGears[0];
 }
 
-// Valores de ejemplo (ficticios), en kg y mm
-struct Defaults {
-    wb::WeighingData w;
-    wb::GearConfig g;
-};
-
-Defaults defaultsFor(wb::GearType t)
+// Valores de ejemplo (ficticios), en kg y mm: uno por rueda, en el mismo orden
+std::vector<wb::WheelPoint> defaultsFor(wb::GearType t)
 {
-    Defaults d;
-    d.g.type = t;
-    if (t == wb::GearType::Taildragger) {
-        d.w = { 330, 335, 35 };
-        d.g.mainArm_mm = 850;
-        d.g.nosArm_mm = 5200;
-    } else {
-        d.w = { 300, 305, 150 };
-        d.g.mainArm_mm = 1000;
-        d.g.nosArm_mm = -400;
+    switch (t) {
+    case wb::GearType::Taildragger:
+        return { {330, 850}, {335, 850}, {35, 5200} };
+    case wb::GearType::TricycleDualMain:
+        return { {4500, 3200}, {7500, 9500}, {7600, 9500}, {7400, 10600}, {7500, 10600} };
+    case wb::GearType::Tricycle:
+    default:
+        return { {300, 1000}, {305, 1000}, {150, -400} };
     }
-    return d;
 }
 
 // Los campos opcionales aceptan coma o punto como separador decimal
@@ -124,6 +136,16 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(QString("Peso y Balance v%1").arg(QString::fromLatin1(APP_VERSION)));
+    resize(1000, 720);   // tamaño al "restaurar" desde maximizada
+
+    // F11 alterna entre maximizada y pantalla completa
+    auto *fullScreenKey = new QShortcut(QKeySequence(Qt::Key_F11), this);
+    connect(fullScreenKey, &QShortcut::activated, this, [this]() {
+        if (isFullScreen())
+            showMaximized();
+        else
+            showFullScreen();
+    });
 
     stack_ = new QStackedWidget(this);
     stack_->addWidget(buildSelectionPage());   // índice 0
@@ -150,11 +172,17 @@ QWidget *MainWindow::buildSelectionPage()
         auto *item = new QListWidgetItem(QString::fromUtf8(gi.name), gearList_);
         item->setData(Qt::UserRole, static_cast<int>(gi.type));
     }
-    root->addWidget(gearList_);
+    auto *mid = new QHBoxLayout;      // lista a la izquierda, dibujo a la derecha
+    auto *left = new QVBoxLayout;
+    left->addWidget(gearList_);
 
     gearDescLabel_ = new QLabel;
     gearDescLabel_->setWordWrap(true);
-    root->addWidget(gearDescLabel_);
+    left->addWidget(gearDescLabel_);
+    mid->addLayout(left, 1);
+    gearView_ = new GearView;
+    mid->addWidget(gearView_, 1);
+    root->addLayout(mid, 1);
 
     auto *buttons = new QHBoxLayout;
     buttons->addStretch();
@@ -185,10 +213,12 @@ void MainWindow::onGearSelectionChanged()
 {
     const bool hasSelection = gearList_->currentRow() >= 0;
     nextButton_->setEnabled(hasSelection);
-    if (hasSelection)
+    if (hasSelection) {
         gearDescLabel_->setText(QString::fromUtf8(infoFor(selectedType()).description));
-    else
+        gearView_->setGearType(selectedType());
+    } else {
         gearDescLabel_->clear();
+    }
 }
 
 void MainWindow::onNext()
@@ -200,7 +230,7 @@ void MainWindow::onNext()
     const GearInfo &info = infoFor(currentType_);
 
     gearTitleLabel_->setText("Configuración: " + QString::fromUtf8(info.name));
-    thirdWheelLabel_->setText(QString::fromUtf8(info.thirdWheel));
+    applyGearLayout();
 
     loadDefaults(currentType_);
     clearResults();
@@ -217,7 +247,15 @@ void MainWindow::onBack()
 QWidget *MainWindow::buildDataPage()
 {
     auto *page = new QWidget;
-    auto *root = new QVBoxLayout(page);
+    auto *outer = new QVBoxLayout(page);   // scroll arriba + botones abajo
+
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *content = new QWidget;
+    auto *root = new QVBoxLayout(content);  // todo el contenido va acá
+    scroll->setWidget(content);
+    outer->addWidget(scroll, 1);
 
     // --- Encabezado: configuración elegida + unidades ---
     auto *top = new QHBoxLayout;
@@ -276,16 +314,11 @@ QWidget *MainWindow::buildDataPage()
     grid->addWidget(new QLabel("Peso"), 0, 1);
     grid->addWidget(new QLabel("Brazo"), 0, 2);
 
-    thirdWheelLabel_ = new QLabel;
-    QWidget *rowLabels[3] = {
-        new QLabel("Principal izquierda"),
-        new QLabel("Principal derecha"),
-        thirdWheelLabel_
-    };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kMaxWheels; ++i) {
+        wheelLabels_[i] = new QLabel;
         weights_[i] = makeSpin(0, 100000, 1);
         arms_[i] = makeSpin(-100000, 100000, 1);
-        grid->addWidget(rowLabels[i], i + 1, 0);
+        grid->addWidget(wheelLabels_[i], i + 1, 0);
         grid->addWidget(weights_[i], i + 1, 1);
         grid->addWidget(arms_[i], i + 1, 2);
     }
@@ -304,12 +337,12 @@ QWidget *MainWindow::buildDataPage()
                            "Si MAC o LEMAC están vacíos, no se calcula el %MAC.");
     macUnitLabel_ = new QLabel;
     lemacUnitLabel_ = new QLabel;
-    grid->addWidget(new QLabel("MAC"), 4, 0);
-    grid->addWidget(macEdit_, 4, 1);
-    grid->addWidget(macUnitLabel_, 4, 2);
-    grid->addWidget(new QLabel("LEMAC"), 5, 0);
-    grid->addWidget(lemacEdit_, 5, 1);
-    grid->addWidget(lemacUnitLabel_, 5, 2);
+    grid->addWidget(new QLabel("MAC"), 6, 0);
+    grid->addWidget(macEdit_, 6, 1);
+    grid->addWidget(macUnitLabel_, 6, 2);
+    grid->addWidget(new QLabel("LEMAC"), 7, 0);
+    grid->addWidget(lemacEdit_, 7, 1);
+    grid->addWidget(lemacUnitLabel_, 7, 2);
 
     // Si cambia un dato, el resultado anterior queda obsoleto
     connect(macEdit_, &QLineEdit::textChanged, this,
@@ -325,26 +358,24 @@ QWidget *MainWindow::buildDataPage()
 
     extrasScroll_ = new QScrollArea;
     extrasScroll_->setWidgetResizable(true);
-    extrasScroll_->setFixedHeight(150);   // alto fijo: la ventana no crece
+    extrasScroll_->setMinimumHeight(110);   // crece si hay espacio, scrollea si no
 
     auto *extrasContent = new QWidget;
     extrasLayout_ = new QVBoxLayout(extrasContent);
     extrasLayout_->setContentsMargins(4, 4, 4, 4);
     extrasLayout_->addStretch();          // mantiene las filas arriba
     extrasScroll_->setWidget(extrasContent);
-    extrasBoxLayout->addWidget(extrasScroll_);
+    extrasBoxLayout->addWidget(extrasScroll_, 1);
 
     auto *addExtraButton = new QPushButton("Agregar elemento");
     auto *extrasButtons = new QHBoxLayout;
     extrasButtons->addWidget(addExtraButton);
     extrasButtons->addStretch();
     extrasBoxLayout->addLayout(extrasButtons);
-    root->addWidget(extrasBox);
+    root->addWidget(extrasBox, 1);
 
     connect(addExtraButton, &QPushButton::clicked, this, &MainWindow::onAddExtra);
 
-    // El brazo de la principal derecha copia al de la izquierda
-    arms_[1]->setEnabled(false);
 
     // --- Resultado ---
     auto *resBox = new QGroupBox("Resultado");
@@ -383,7 +414,7 @@ QWidget *MainWindow::buildDataPage()
     buttons->addStretch();
     buttons->addWidget(exportButton_);
     buttons->addWidget(calcButton);
-    root->addLayout(buttons);
+    outer->addLayout(buttons);
 
     connect(saveButton, &QPushButton::clicked, this, &MainWindow::onSave);
     connect(loadButton, &QPushButton::clicked, this, &MainWindow::onLoad);
@@ -396,17 +427,15 @@ QWidget *MainWindow::buildDataPage()
             this, &MainWindow::onUnitsChanged);
 
     // Si el usuario cambia un dato, el resultado anterior queda obsoleto
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < kMaxWheels; ++i) {
         connect(weights_[i], &QDoubleSpinBox::valueChanged,
                 this, [this](double) { if (!updating_) clearResults(); });
-    connect(arms_[0], &QDoubleSpinBox::valueChanged,
-            this, [this](double v) {
-                arms_[1]->setValue(v);
-                if (!updating_) clearResults();
-            });
-    connect(arms_[2], &QDoubleSpinBox::valueChanged,
-            this, [this](double) { if (!updating_) clearResults(); });
+        // Las ruedas de un mismo tren copian el brazo de la primera del grupo
+        connect(arms_[i], &QDoubleSpinBox::valueChanged,
+                this, [this](double) { syncArms(); if (!updating_) clearResults(); });
+    }
 
+    applyGearLayout();
     updateSuffixes();
     clearResults();
     return page;
@@ -427,7 +456,7 @@ void MainWindow::updateSuffixes()
     const QString ws = imperial_ ? " lb" : " kg";
     const QString as = imperial_ ? " in" : " mm";
     const int armDecimals = imperial_ ? 2 : 1;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kMaxWheels; ++i) {
         weights_[i]->setSuffix(ws);
         arms_[i]->setSuffix(as);
         arms_[i]->setDecimals(armDecimals);
@@ -444,43 +473,63 @@ void MainWindow::updateSuffixes()
     }
 }
 
-wb::WeighingData MainWindow::readWeighing() const
+void MainWindow::applyGearLayout()
 {
-    auto toKg = [this](double v) { return imperial_ ? wb::lbToKg(v) : v; };
-    wb::WeighingData w;
-    w.leftMain_kg  = toKg(weights_[0]->value());
-    w.rightMain_kg = toKg(weights_[1]->value());
-    w.nose_kg      = toKg(weights_[2]->value());
-    return w;
+    const GearInfo &info = infoFor(currentType_);
+    wheelCount_ = info.wheelCount;
+    for (int i = 0; i < kMaxWheels; ++i) {
+        const bool used = i < wheelCount_;
+        wheelLabels_[i]->setVisible(used);
+        weights_[i]->setVisible(used);
+        arms_[i]->setVisible(used);
+        if (!used)
+            continue;
+        wheelLabels_[i]->setText(QString::fromUtf8(info.wheels[i].name));
+        armSource_[i] = i;
+        for (int j = 0; j < i; ++j) {
+            if (info.wheels[j].armGroup == info.wheels[i].armGroup) {
+                armSource_[i] = j;   // la primera fila del grupo manda
+                break;
+            }
+        }
+        arms_[i]->setEnabled(armSource_[i] == i);
+    }
 }
 
-wb::GearConfig MainWindow::readGear() const
+void MainWindow::syncArms()
 {
-    auto toMm = [this](double v) { return imperial_ ? wb::inToMm(v) : v; };
-    wb::GearConfig g;
-    g.type = currentType_;
-    g.mainArm_mm = toMm(arms_[0]->value());
-    g.nosArm_mm  = toMm(arms_[2]->value());
-    return g;
+    for (int i = 0; i < wheelCount_; ++i)
+        if (armSource_[i] != i)
+            arms_[i]->setValue(arms_[armSource_[i]]->value());
 }
 
-void MainWindow::writeValues(const wb::WeighingData &w, const wb::GearConfig &g)
+std::vector<wb::WheelPoint> MainWindow::readWheels() const
 {
-    auto fromKg = [this](double v) { return imperial_ ? wb::kgToLb(v) : v; };
-    auto fromMm = [this](double v) { return imperial_ ? wb::mmToIn(v) : v; };
-    weights_[0]->setValue(fromKg(w.leftMain_kg));
-    weights_[1]->setValue(fromKg(w.rightMain_kg));
-    weights_[2]->setValue(fromKg(w.nose_kg));
-    arms_[0]->setValue(fromMm(g.mainArm_mm));
-    arms_[1]->setValue(fromMm(g.mainArm_mm));
-    arms_[2]->setValue(fromMm(g.nosArm_mm));
+    std::vector<wb::WheelPoint> v;
+    for (int i = 0; i < wheelCount_; ++i) {
+        const double w = weights_[i]->value();
+        const double a = arms_[i]->value();
+        v.push_back(wb::WheelPoint{ imperial_ ? wb::lbToKg(w) : w,
+                                   imperial_ ? wb::inToMm(a) : a });
+    }
+    return v;
+}
+
+void MainWindow::writeWheels(const std::vector<wb::WheelPoint> &points)
+{
+    for (int i = 0; i < wheelCount_ && i < static_cast<int>(points.size()); ++i) {
+        weights_[i]->setValue(imperial_ ? wb::kgToLb(points[i].weight_kg)
+                                        : points[i].weight_kg);
+        arms_[i]->setValue(imperial_ ? wb::mmToIn(points[i].arm_mm)
+                                     : points[i].arm_mm);
+    }
+    syncArms();
 }
 
 void MainWindow::loadDefaults(wb::GearType type)
 {
-    const Defaults d = defaultsFor(type);
     updating_ = true;
-    writeValues(d.w, d.g);
+    writeWheels(defaultsFor(type));
     updating_ = false;
 }
 
@@ -518,12 +567,11 @@ MainWindow::MacInput MainWindow::readMac() const
 void MainWindow::onUnitsChanged(int index)
 {
     // Leer con las unidades anteriores, cambiar, y volver a escribir.
-    // El resultado ya muestra ambos sistemas, así que no se borra.
-    const wb::WeighingData w = readWeighing();
-    const wb::GearConfig g = readGear();
+    const std::vector<wb::WheelPoint> wheels = readWheels();
     const std::vector<wb::Station> extras = readExtras();
 
     updating_ = true;
+
     auto convertEdit = [this, index](QLineEdit *e) {
         double v = 0;
         if (!parseField(e->text(), v))
@@ -534,9 +582,10 @@ void MainWindow::onUnitsChanged(int index)
     };
     convertEdit(macEdit_);
     convertEdit(lemacEdit_);
+
     imperial_ = (index == 1);
     updateSuffixes();
-    writeValues(w, g);
+    writeWheels(wheels);
     for (size_t i = 0; i < extraRows_.size(); ++i) {
         const double kg = extras[i].weight_kg;
         const double mm = extras[i].arm_mm;
@@ -548,7 +597,7 @@ void MainWindow::onUnitsChanged(int index)
 
 void MainWindow::onCalculate()
 {
-    const wb::Result empty = wb::emptyFromWeighing(readGear(), readWeighing());
+    const wb::Result empty = wb::emptyFromPoints(readWheels());
 
     if (empty.weight_kg <= 0) {
         clearResults();
@@ -670,7 +719,7 @@ std::vector<wb::Station> MainWindow::readExtras() const
 
 namespace {
 
-const int kFileVersion = 1;
+const int kFileVersion = 2;
 
 // Límites de validación al cargar (en kg y mm). 45000 kg equivale a unas
 // 99200 lb, así que entra en los campos tanto en métrico como en imperial.
@@ -679,13 +728,18 @@ const double kMaxArm_mm = 100000.0;
 
 const char *gearTypeToString(wb::GearType t)
 {
-    return t == wb::GearType::Taildragger ? "taildragger" : "tricycle";
+    switch (t) {
+    case wb::GearType::Taildragger:      return "taildragger";
+    case wb::GearType::TricycleDualMain: return "tricycle_dual_main";
+    default:                             return "tricycle";
+    }
 }
 
 bool gearTypeFromString(const QString &s, wb::GearType &out)
 {
-    if (s == "tricycle")    { out = wb::GearType::Tricycle;    return true; }
-    if (s == "taildragger") { out = wb::GearType::Taildragger; return true; }
+    if (s == "tricycle")           { out = wb::GearType::Tricycle;         return true; }
+    if (s == "taildragger")        { out = wb::GearType::Taildragger;      return true; }
+    if (s == "tricycle_dual_main") { out = wb::GearType::TricycleDualMain; return true; }
     return false;
 }
 
@@ -708,8 +762,7 @@ struct LoadedData {
     bool imperial = false;
     QString scaleModel, aircraftModel, registration, operatorName;
     QDate date;
-    wb::WeighingData w;
-    wb::GearConfig g;
+    std::vector<wb::WheelPoint> wheels;
     std::vector<wb::Station> extras;
     bool hasMac = false;
     double mac_mm = 0, lemac_mm = 0;
@@ -745,13 +798,33 @@ QString parseFile(const QByteArray &bytes, LoadedData &d)
     d.date = QDate::fromString(info.value("date").toString(), Qt::ISODate);
 
     const QJsonObject wt = root.value("weighing").toObject();
-    if (!readNum(wt, "left_main_kg",  0, kMaxWeight_kg, d.w.leftMain_kg) ||
-        !readNum(wt, "right_main_kg", 0, kMaxWeight_kg, d.w.rightMain_kg) ||
-        !readNum(wt, "third_wheel_kg", 0, kMaxWeight_kg, d.w.nose_kg) ||
-        !readNum(wt, "main_arm_mm", -kMaxArm_mm, kMaxArm_mm, d.g.mainArm_mm) ||
-        !readNum(wt, "third_wheel_arm_mm", -kMaxArm_mm, kMaxArm_mm, d.g.nosArm_mm))
-        return "Faltan datos del pesaje o tienen valores fuera de rango.";
-    d.g.type = d.type;
+    const int wheelCount = infoFor(d.type).wheelCount;
+    if (wt.contains("wheels")) {
+        const QJsonArray arr = wt.value("wheels").toArray();
+        if (arr.size() != wheelCount)
+            return QString("El pesaje debe tener %1 ruedas para esta configuración.")
+                .arg(wheelCount);
+        for (const QJsonValue &v : arr) {
+            const QJsonObject o = v.toObject();
+            wb::WheelPoint wp;
+            if (!readNum(o, "weight_kg", 0, kMaxWeight_kg, wp.weight_kg) ||
+                !readNum(o, "arm_mm", -kMaxArm_mm, kMaxArm_mm, wp.arm_mm))
+                return "Faltan datos del pesaje o tienen valores fuera de rango.";
+            d.wheels.push_back(wp);
+        }
+    } else {
+        // Archivos de la versión 1: solo trenes de tres ruedas
+        if (wheelCount != 3)
+            return "Faltan datos del pesaje.";
+        double left = 0, right = 0, third = 0, mainArm = 0, thirdArm = 0;
+        if (!readNum(wt, "left_main_kg", 0, kMaxWeight_kg, left) ||
+            !readNum(wt, "right_main_kg", 0, kMaxWeight_kg, right) ||
+            !readNum(wt, "third_wheel_kg", 0, kMaxWeight_kg, third) ||
+            !readNum(wt, "main_arm_mm", -kMaxArm_mm, kMaxArm_mm, mainArm) ||
+            !readNum(wt, "third_wheel_arm_mm", -kMaxArm_mm, kMaxArm_mm, thirdArm))
+            return "Faltan datos del pesaje o tienen valores fuera de rango.";
+        d.wheels = { {left, mainArm}, {right, mainArm}, {third, thirdArm} };
+    }
 
     if (wt.contains("mac_mm") || wt.contains("lemac_mm")) {
         if (!readNum(wt, "mac_mm", 0.001, kMaxArm_mm, d.mac_mm) ||
@@ -777,8 +850,6 @@ QString parseFile(const QByteArray &bytes, LoadedData &d)
 
 void MainWindow::onSave()
 {
-    const wb::WeighingData w = readWeighing();
-    const wb::GearConfig g = readGear();
 
     QJsonObject info;
     info["scale_model"]    = scaleModelEdit_->text().trimmed();
@@ -788,11 +859,14 @@ void MainWindow::onSave()
     info["operator"]       = operatorEdit_->text().trimmed();
 
     QJsonObject weighing;
-    weighing["left_main_kg"]       = w.leftMain_kg;
-    weighing["right_main_kg"]      = w.rightMain_kg;
-    weighing["third_wheel_kg"]     = w.nose_kg;
-    weighing["main_arm_mm"]        = g.mainArm_mm;
-    weighing["third_wheel_arm_mm"] = g.nosArm_mm;
+    QJsonArray wheelsJson;
+    for (const wb::WheelPoint &wp : readWheels()) {
+        QJsonObject o;
+        o["weight_kg"] = wp.weight_kg;
+        o["arm_mm"]    = wp.arm_mm;
+        wheelsJson.append(o);
+    }
+    weighing["wheels"] = wheelsJson;
     const MacInput mac = readMac();
     if (mac.present) {
         weighing["mac_mm"]   = mac.mac_mm;
@@ -880,7 +954,7 @@ void MainWindow::onLoad()
     currentType_ = d.type;
     const GearInfo &gi = infoFor(currentType_);
     gearTitleLabel_->setText("Configuración: " + QString::fromUtf8(gi.name));
-    thirdWheelLabel_->setText(QString::fromUtf8(gi.thirdWheel));
+    applyGearLayout();
     for (int i = 0; i < gearList_->count(); ++i) {
         if (gearList_->item(i)->data(Qt::UserRole).toInt() == static_cast<int>(d.type)) {
             gearList_->setCurrentRow(i);
@@ -925,7 +999,7 @@ void MainWindow::onLoad()
     }
 
     updateSuffixes();
-    writeValues(d.w, d.g);
+    writeWheels(d.wheels);
     if (d.hasMac) {
         macEdit_->setText(fmtField(imperial_ ? wb::mmToIn(d.mac_mm) : d.mac_mm, imperial_ ? 2 : 1));
         lemacEdit_->setText(fmtField(imperial_ ? wb::mmToIn(d.lemac_mm) : d.lemac_mm, imperial_ ? 2 : 1));
@@ -945,10 +1019,9 @@ void MainWindow::onExportPdf()
 {
     // Se recalcula con los datos actuales; el botón solo está visible
     // mientras el resultado en pantalla coincide con estos datos.
-    const wb::GearConfig g = readGear();
-    const wb::WeighingData w = readWeighing();
+    const std::vector<wb::WheelPoint> wheels = readWheels();
     const std::vector<wb::Station> extras = readExtras();
-    const wb::Result empty = wb::emptyFromWeighing(g, w);
+    const wb::Result empty = wb::emptyFromPoints(wheels);
     const wb::Result total = wb::compute(empty, extras);
     const MacInput mac = readMac();
 
@@ -992,7 +1065,6 @@ void MainWindow::onExportPdf()
         "<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" width=\"100%\">";
 
     const GearInfo &gi = infoFor(currentType_);
-    const QString thirdWheel = QString::fromUtf8(gi.thirdWheel);
 
     QString h;
     h += "<h2 align=\"center\">Informe de Peso y Balance</h2>";
@@ -1022,9 +1094,9 @@ void MainWindow::onExportPdf()
     h += "<h3>Pesaje</h3>" + tableOpen;
     h += "<tr>" + th("Rueda") + th("Peso (kg)") + th("Peso (lb)")
          + th("Brazo (mm)") + th("Brazo (in)") + "</tr>";
-    h += wheelRow("Principal izquierda", w.leftMain_kg, g.mainArm_mm);
-    h += wheelRow("Principal derecha", w.rightMain_kg, g.mainArm_mm);
-    h += wheelRow(thirdWheel, w.nose_kg, g.nosArm_mm);
+    for (size_t i = 0; i < wheels.size(); ++i)
+        h += wheelRow(QString::fromUtf8(gi.wheels[i].name),
+                      wheels[i].weight_kg, wheels[i].arm_mm);
     h += "</table>";
     if (mac.present) {
         h += "<br>" + tableOpen;
