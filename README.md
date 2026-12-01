@@ -1,6 +1,8 @@
 # WnB-GUI-Aero
 # Peso y Balance para Aviación (W&B)
 
+![Peso y Balance App](promo/pyb_logo.png)
+
 Aplicación de escritorio para calcular peso y centro de gravedad (CG) de una aeronave a partir del pesaje en balanzas. Hecha en C++17 con una interfaz gráfica en Qt 6.
 
 > **Aviso:** proyecto de uso personal y en desarrollo. Los datos deben provenir siempre del manual de vuelo y del informe de pesaje oficial de cada aeronave. Esta herramienta no reemplaza un documento de despacho.
