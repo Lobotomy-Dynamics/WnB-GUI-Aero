@@ -64,3 +64,4 @@ En Windows, para ejecutar `wb_gui.exe` fuera de Qt Creator hay que copiar las DL
 
 ## Hoja de ruta
 - [ ] Más configuraciones de tren de aterrizaje.
+- [ ] Seccion de pesado analitico.
